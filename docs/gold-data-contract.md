@@ -1,6 +1,6 @@
 # Gold 테이블 설계 및 데이터 계약 v1
 
-작성일: 2026-10-14. 상태: **Gold 스트림·전체 재계산·대시보드 구현 및 실제 데이터 대조 완료**. 방식을 고른 근거는 [Gold 실시간 갱신 방식 결정](decisions/2026-10-18-gold-live-refresh.md)과 [분 단위 증분 갱신 결정](decisions/2026-10-21-gold-minute-incremental.md)에 있다. 입력: Silver 파서 계약 `silver-v3.2` ([Silver 계약](silver-data-contract.md)).
+작성일: 2026-10-14. 상태: **Gold 스트림·전체 재계산·대시보드 구현 및 실제 데이터 대조 완료**. 방식을 고른 근거는 [Gold 실시간 갱신 방식 결정](decisions/2026-10-18-gold-live-refresh.md), [분 단위 증분 갱신 결정](decisions/2026-10-21-gold-minute-incremental.md), [DuckDB 전환 결정](decisions/2026-11-08-gold-duckdb.md)에 있다. 입력: Silver 파서 계약 `silver-v3.2` ([Silver 계약](silver-data-contract.md)).
 
 Gold의 목적은 채널별 채팅·후원·구독 알림 흐름을 대시보드에서 바로 그릴 수 있는 집계 테이블을 만드는 것이다. 포트폴리오 데모에서 방송 한 회의 흐름과 요약을 보여주는 것을 1차 사용처로 한다.
 
@@ -96,43 +96,44 @@ flowchart LR
 
 | 모드 | 실행 | 다시 계산하는 범위 | 용도 |
 |---|---|---|---|
-| 스트림 (기본) | Silver와 함께 계속 실행 | 새 이벤트가 닿은 분, 기록이 바뀐 회차의 구간, 그 분을 가진 회차와 진행 중인 회차의 요약 행 | 라이브 대시보드 |
-| `--full` | 한 번 실행 후 종료 | 전체 | 최초 구축, 집계 규칙 변경 후 재구축, Silver 삭제 보정 |
+| 갱신 루프 (기본) | Silver와 함께 계속 실행 | 새 이벤트가 닿은 분, 기록이 바뀐 회차의 구간, 그 분을 가진 회차와 진행 중인 회차의 요약 행 | 라이브 대시보드 |
+| `--full` | 한 번 실행 후 종료 | 전체 | 최초 구축, 집계 규칙 변경 후 재구축, 회차 기록 수동 수정 |
 
-### 5.1 스트림 모드
+### 5.1 갱신 루프
 
-- Silver 분석용 네 테이블을 하나의 스트림으로 읽는다. 체크포인트는 `gold_checkpoint` 하나다. 마이크로배치마다 새 이벤트의 `(channel_id, event_time)`만 받아 채널별로 첫 분~마지막 분 범위 하나를 정한다.
+- DuckDB로 계산하고 delta-rs로 쓴다. 매니페스트에 Silver 분석용 네 테이블의 읽은 버전을 남기고, 트리거마다 그 뒤 커밋이 추가하거나 지운 파일(`dataChange=true`)의 `(channel_id, event_time)`만 읽어 채널별로 첫 분~마지막 분 범위 하나를 정한다. 압축 커밋(`dataChange=false`)은 건너뛴다.
 - SQLite 기록이 Gold와 다른 회차(새 회차, 시작·종료 시각, 종료 사유, 채널, 채널 이름 변경)는 회차 구간 전체를 범위에 더한다. 회차의 시작·종료가 바뀌면 이벤트가 회차와 회차 밖 사이를 옮겨 다니므로, Gold에 저장돼 있던 첫·마지막 이벤트까지 늘리고 예전 채널에도 같은 범위를 더한다. 이벤트가 사라지거나 두 번 집계되지 않는다.
-- 분 단위 테이블은 그 범위의 Silver 이벤트만 다시 읽어 집계하고, 범위 안의 행을 회차와 상관없이 Delta `replaceWhere`로 교체한다. 범위 안 이벤트를 모두 다시 읽어 덮어쓰므로 같은 배치를 다시 처리해도 결과가 같다.
+- 분 단위 테이블은 그 범위의 Silver 이벤트만 다시 읽어 집계하고, 범위 안의 행을 회차와 상관없이 delta-rs 조건부 덮어쓰기(`predicate`)로 교체한다. 범위 안 이벤트를 모두 다시 읽어 덮어쓰므로 같은 배치를 다시 처리해도 결과가 같다.
 - 회차 테이블은 다시 쓴 분을 가진 회차, 기록이 바뀐 회차, 진행 중인 회차(`ended_at` NULL)의 행을 교체한다. 값은 Gold 분 단위 행에서 만들고 Silver는 읽지 않는다. 진행 중인 회차는 새 이벤트가 없어도 길이·끝쪽 공백·상태가 바뀌므로 매번 다시 만든다.
 - 그래서 진행 중인 회차가 길어져도 Silver를 읽는 양은 새 이벤트가 닿은 분만큼이다. 회차 행을 만들 때 읽는 분 단위 행은 회차 길이에 비례하지만 3시간 회차가 180행이다.
 - 채널마다 범위를 하나로 묶으므로, 몇 시간 늦게 도착한 이벤트가 있으면 그 시각부터 지금까지 그 채널의 분을 다시 읽는다. 늦은 이벤트가 흔해지면 범위를 나눈다.
 - 테이블마다 한 커밋이라 화면에 반쯤 지워진 회차가 보이지 않는다.
-- Silver에 새 행이 없으면 마이크로배치가 돌지 않는다. 그래서 드라이버 타이머가 트리거 간격마다 새 이벤트 없이 갱신을 실행해 진행 중인 회차와 기록이 바뀐 회차를 반영한다. 스트림 스레드와 타이머는 잠금으로 직렬화한다.
-- Gold가 처음 실행되어 Gold 테이블이 없거나, 분 단위 행에 `last_event_at`이 없거나 회차 행에 `unique_chatters`가 남은 예전 구조면 첫 갱신은 `--full`과 같은 전체 계산을 한다. 체크포인트 없이 시작한 스트림의 첫 배치는 Silver 전체를 받으므로 결과도 같다.
-- Silver는 후원·선물 업무 키 충돌 때만 기존 행을 지운다(2026-10-14 기준 후원 710건 중 0건). 스트림은 `skipChangeCommits`로 그 커밋을 건너뛰어 멈추지 않는다. 지워진 행은 같은 분에 새 이벤트가 와서 그 분을 다시 읽거나 `--full`을 실행할 때까지 Gold에 남는다. 진행 중인 회차도 마찬가지다. Silver 로그의 `removed`가 0보다 크면 `--full`을 실행한다.
-- Gold 스트림은 Silver 출력 잠금을 잡지 않는다. Silver 여섯 테이블은 원자적으로 커밋되지 않으므로 한 트리거 동안 채팅과 후원이 한 배치 어긋나 보일 수 있고, 다음 트리거에서 맞춰진다.
-- 같은 Gold 출력에 쓰는 작업은 `gold/.writer.lock`으로 하나만 허용한다. `--full`은 Gold 스트림을 멈춘 뒤 실행한다.
+- 새 Silver 파일이 없어도 같은 루프가 트리거 간격마다 진행 중인 회차와 기록이 바뀐 회차를 반영한다.
+- Gold 테이블이나 매니페스트의 Silver 버전이 없으면 첫 갱신은 `--full`과 같은 전체 계산을 한다. 읽어야 할 커밋 로그나 지운 파일이 이미 정리된 경우(Gold를 Silver 보존 기간보다 오래 멈춤)도 같다. 매니페스트는 두 테이블을 다 쓴 뒤에 바꾸므로, 중간에 실패하면 다음 갱신이 같은 범위를 다시 계산한다.
+- Silver는 후원·선물 업무 키 충돌 때만 기존 행을 지운다(2026-10-14 기준 후원 710건 중 0건). 지운 파일은 VACUUM 전까지 남으므로 Gold는 그 파일의 분을 다시 계산해 다음 갱신에서 삭제를 반영한다.
+- Gold는 Silver 출력 잠금을 잡지 않는다. Silver 여섯 테이블은 원자적으로 커밋되지 않으므로 한 트리거 동안 채팅과 후원이 한 배치 어긋나 보일 수 있고, 다음 트리거에서 맞춰진다.
+- 같은 Gold 출력에 쓰는 작업은 `gold/.writer.lock`으로 하나만 허용한다. `--full`은 Gold 갱신 루프를 멈춘 뒤 실행한다.
 
 ### 5.2 `--full` 모드
 
-- Silver 네 테이블을 시작 시점의 Delta 버전으로 고정해 읽고 Gold 두 테이블을 덮어쓴다. Silver 출력 잠금도 잡으므로 Silver 스트림을 멈춘 뒤 실행한다.
-- 2026-10-14 기준 이벤트 18만 건에 약 12초다. 비용은 Silver 누적량에 비례하므로 평소 갱신에는 쓰지 않는다.
+- Silver 네 테이블의 버전을 먼저 기록한 뒤 현재 내용을 읽어 Gold 두 테이블을 덮어쓴다. 그 사이 들어온 Silver 커밋은 다음 갱신이 다시 계산하며, 덮어쓰기라 결과가 같다. Silver를 멈추지 않아도 된다.
+- 시작할 때 매니페스트를 지운다. 중간에 실패하면 다음 갱신이 반쯤 바뀐 Gold를 증분으로 고치지 않고 전체 계산을 한다.
+- 2026-11-08 기준 로컬 Silver 전체(분 단위 5,578행)에 쓰기 포함 약 0.5초다(Spark 때 약 4초). 비용은 Silver 누적량에 비례한다.
 
 ### 5.3 공통
 
-- 트리거 간격은 Bronze `spark.streaming.trigger.interval`, Silver `app.silver.trigger.interval`, Gold `app.gold.trigger.interval`이다. 층별 키가 없으면 Bronze 값을 따른다. 로컬 기본값은 5초·10초·10초다. 간격은 처리 시간보다 길게 둔다(측정: Silver 배치 약 3.5초, Gold 새 이벤트 갱신 약 2.2초·타이머 갱신 약 0.9초이며 회차 길이와 무관. [분 단위 증분 갱신 결정](decisions/2026-10-21-gold-minute-incremental.md) 3절).
-- SQLite는 Python 표준 `sqlite3`로 읽기 전용으로 연다. 회차 수가 작아 Spark JDBC 드라이버를 추가하지 않는다.
+- 트리거 간격은 Bronze `spark.streaming.trigger.interval`, Silver `app.silver.trigger.interval`, Gold `app.gold.trigger.interval`이다. 층별 키가 없으면 Bronze 값을 따른다. 로컬 기본값은 5초·10초·10초다. 간격은 처리 시간보다 길게 둔다(측정: Silver 배치 약 3.5초. Gold 새 이벤트 갱신 약 0.2초, 새 이벤트 없는 갱신 약 0.04초. [DuckDB 전환 결정](decisions/2026-11-08-gold-duckdb.md)).
+- SQLite는 Python 표준 `sqlite3`로 읽기 전용으로 연다. 회차 수가 작아 Arrow 테이블로 DuckDB에 넘긴다.
 - 한 채널의 회차 구간이 겹치거나 종료가 시작보다 앞서면 이벤트가 두 번 집계되거나 빠지므로 Gold를 멈춘다. 연속한 회차(앞 회차 종료 = 다음 회차 시작)는 허용한다. Collector는 두 시각을 같은 시계로 기록하고 채널의 열린 회차를 재사용하므로, 이 오류는 SQLite를 손으로 고쳤거나 시계가 뒤로 점프했을 때만 생긴다. 한 채널 때문에 모든 채널의 갱신이 멈추지만, 조용히 틀린 숫자를 보여주는 것보다 낫다고 판단했다. 복구 절차는 README에 있다.
-- Collector는 회차 기록을 지우지 않는다. 손으로 지운 회차의 Gold 행은 스트림이 정리하지 않으므로 `--full`로 정리한다.
-- 출력 경로: `data/output/local/frames/gold/<table>`(`app.gold.path`), 체크포인트 `data/output/local/frames/gold_checkpoint`(`app.gold.checkpoint.path`), SQLite `data/control.db`(`app.control.db.path`). `gold/_gold_manifest.json`에 마지막 계산 시각과 모드, 스트림은 다시 계산한 회차를, `--full`은 읽은 Silver 버전을 기록한다.
-- 시간대 계산은 Spark 세션 `UTC`에서 한다. SQLite 시각은 `+09:00` 오프셋을 포함한 ISO 문자열이므로 instant로 변환한 뒤 비교하고, 방송 날짜만 Asia/Seoul로 계산한다. PySpark `collect()`는 시각을 로컬 시간대의 naive datetime으로 돌려주므로 드라이버 쪽 비교는 epoch 마이크로초로 한다.
+- Collector는 회차 기록을 지우지 않는다. 손으로 지운 회차의 Gold 행은 갱신 루프가 정리하지 않으므로 `--full`로 정리한다.
+- 출력 경로: `data/output/local/frames/gold/<table>`(`app.gold.path`), SQLite `data/control.db`(`app.control.db.path`). `gold/_gold_manifest.json`에 마지막 계산 시각과 모드, 읽은 Silver 버전, 갱신 루프는 다시 계산한 회차를 기록한다.
+- 시간대 계산은 DuckDB `TimeZone=UTC`에서 한다. SQLite 시각은 `+09:00` 오프셋을 포함한 ISO 문자열이므로 instant로 변환한 뒤 비교하고, 방송 날짜만 Asia/Seoul로 계산한다. Python 쪽 비교는 epoch 마이크로초로 한다.
 
 ## 6. 대시보드
 
 - Gold 대시보드는 Collector와 분리된 FastAPI 프로세스로 실행한다. Collector 앱은 시작할 때 Kafka 발행기를 띄우고 활성 채널 수집을 복구하므로, 분석 화면을 보기 위해 Kafka와 수집을 켜지 않도록 분리한다.
 - 화면은 기존 대시보드와 같은 Jinja 템플릿에 Chart.js를 CDN으로 불러와 그린다. 기존 Collector 대시보드에는 Gold 대시보드로 가는 링크만 둔다.
-- Gold Delta는 `deltalake`(delta-rs) Python 패키지로 직접 읽는다. Spark를 띄우지 않으며, 별도 JSON 복사본을 만들지 않는다. 이 의존성은 대시보드 전용 requirements에만 넣고 Collector 이미지에는 추가하지 않는다.
+- Gold Delta는 `deltalake`(delta-rs) Python 패키지로 직접 읽는다. Spark를 띄우지 않으며, 별도 JSON 복사본을 만들지 않는다. 이 의존성은 대시보드 requirements와 Gold가 쓰는 Spark requirements에 넣고, Collector 이미지에는 추가하지 않는다.
 - 대시보드는 Gold를 읽기만 한다. 10초마다 다시 읽고, 화면에 `_gold_manifest.json`의 계산 시각을 표시한다.
 - 초 단위 "지금 채팅 속도"는 Collector의 기존 최근 60초 통계 API에서 가져온다. Gold와 별개의 빠른 길이며, Collector가 꺼져 있으면 그 칸만 꺼짐으로 표시한다.
 - 화면 구성: 시청자용 서비스처럼 채널을 골라 들어가는 흐름이다. 내부 용어(Gold, 회차, Collector) 대신 "방송"과 "업데이트 n초 전"을 쓴다.

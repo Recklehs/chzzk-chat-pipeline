@@ -1,12 +1,12 @@
-# CHZZK Collector + Spark Bronze / Silver / Gold Pipeline
+# CHZZK Collector + Spark Bronze / Silver + DuckDB Gold Pipeline
 
-치지직(CHZZK) 방송 채널의 채팅 WebSocket 이벤트를 수집하는 `collector`와, 원본을 보존하는 Spark Bronze, 이벤트를 정제하는 Spark Silver, 방송별 지표를 집계하는 Spark Gold 작업을 분리해서 관리합니다.
+치지직(CHZZK) 방송 채널의 채팅 WebSocket 이벤트를 수집하는 `collector`와, 원본을 보존하는 Spark Bronze, 이벤트를 정제하는 Spark Silver, 방송별 지표를 집계하는 DuckDB Gold 작업을 분리해서 관리합니다.
 
 현재 구조의 핵심은 다음과 같습니다.
 
 - `collector` 는 채널 모니터링, CHZZK 메시지 수집, raw 이벤트 발행과 HTTP 기반 채널 제어에만 집중합니다.
 - 기본 경로는 **Collector → Kafka → Bronze Delta → Silver Delta → Gold Delta**입니다. GCS 버킷이나 Google 인증 없이 실행합니다.
-- Bronze, Silver, Gold는 각각 별도 `spark-submit` 스트리밍 프로세스와 체크포인트를 사용합니다. Gold는 트리거마다 바뀐 방송 회차만 다시 계산합니다.
+- Bronze와 Silver는 각각 별도 `spark-submit` 스트리밍 프로세스와 체크포인트를 사용합니다. Gold는 JVM 없이 DuckDB로 계산하는 Python 프로세스이며, 트리거마다 바뀐 분과 방송 회차만 다시 계산합니다. Gold만 DuckDB로 옮긴 이유는 [Gold DuckDB 전환 결정](docs/decisions/2026-11-08-gold-duckdb.md)에 있습니다.
 
 ## 프로젝트 구조
 
@@ -107,7 +107,7 @@ Silver는 다음 여섯 Delta 테이블을 만듭니다. 분석용 네 테이블
 | `unclassified_events` | 유효하지만 아직 지원하지 않는 유형과 시스템 안내 |
 | `quarantine` | 필수값 오류 및 원본·업무 키 충돌 |
 
-동일 원본의 재처리와 후원·선물 업무 중복을 제거합니다. 상충하는 후원·선물은 이미 저장된 정상 행도 제외하고 충돌 키를 격리에 남깁니다. 여섯 테이블의 저장은 원자적이지 않으며, 일부 실패 시 같은 배치 재시도로 복구합니다. Gold는 이 삭제를 진행 중인 회차에서는 자동으로, 끝난 회차에서는 `--full` 재계산으로 반영합니다.
+동일 원본의 재처리와 후원·선물 업무 중복을 제거합니다. 상충하는 후원·선물은 이미 저장된 정상 행도 제외하고 충돌 키를 격리에 남깁니다. 여섯 테이블의 저장은 원자적이지 않으며, 일부 실패 시 같은 배치 재시도로 복구합니다. Gold는 이 삭제를 다음 갱신에서 반영합니다.
 
 같은 Kafka 좌표의 원문·채널·Kafka 시각이 Bronze에서 달라지면 쓰기 전에 배치를 중단합니다. 이미 업무 중복으로 생략한 원본도 검사합니다. Bronze를 수정·삭제하거나 Kafka 토픽을 재생성해 좌표를 재사용할 때는 기존 원천과 분리된 경로로 운영해야 합니다.
 
@@ -285,31 +285,24 @@ source .venv/bin/activate
 
 파싱·중복 판정·충돌 격리는 `spark/silver_native.py`가 Spark 식으로 처리합니다. JSON은 VARIANT로 읽어 타입을 구분하고, 키 비교는 join과 groupBy로 executor가 나눠 처리하므로 driver에 행을 모으지 않습니다. 밀린 Bronze를 한 배치로 받아도 driver 메모리를 늘릴 필요가 없습니다. Python 구현(`silver_parser.py`, `silver_store.py`)은 규칙의 기준 답안으로 남아 있고, 아래 `check_silver_native.py`가 두 구현의 결과가 같은지 확인합니다. 바꾼 이유와 검증 결과는 [Silver Spark 네이티브 전환](docs/decisions/2026-10-20-silver-native.md)에 있습니다. 대시보드는 현재 Collector 현황만 보여줍니다.
 
-6. Silver 테이블이 생성된 뒤 다른 터미널에서 Gold를 시작합니다. Gold는 Silver와 Collector의 방송 회차 기록(`data/control.db`)을 읽고, 트리거마다 새 이벤트가 들어온 회차와 진행 중인 회차만 다시 계산해 두 테이블의 해당 행을 교체합니다.
+6. Silver 테이블이 생성된 뒤 다른 터미널에서 Gold를 시작합니다. Gold는 Silver와 Collector의 방송 회차 기록(`data/control.db`)을 읽고, 트리거마다 새 이벤트가 들어온 분과 진행 중인 회차만 다시 계산해 두 테이블의 해당 행을 교체합니다. DuckDB로 계산하고 delta-rs로 쓰므로 `spark-submit`과 JDK가 필요 없습니다.
 
 ```bash
-.venv/bin/spark-submit --properties-file spark/conf/local.properties \
-  spark/silver_to_gold.py --properties-file spark/conf/local.properties
+.venv/bin/python spark/silver_to_gold.py --properties-file spark/conf/local.properties
 ```
 
 - `gold/channel_minute_activity`: 채널 × 1분 채팅·참여자·후원·구독 알림 집계
 - `gold/broadcast_sessions`: 방송 회차별 요약과 수집 공백 표시(`data_status`)
-- `SPARK_GOLD_READY`는 스트림 시작을 뜻합니다. 갱신마다 `[spark-gold]` 로그와 `gold/_gold_manifest.json`에 계산 시각과 다시 계산한 회차가 남습니다. 체크포인트는 `gold_checkpoint`입니다.
-- Gold 테이블이 없으면 첫 갱신이 전체 계산을 합니다.
+- `GOLD_READY`는 갱신 루프 시작을 뜻합니다. 갱신마다 `[gold]` 로그와 `gold/_gold_manifest.json`에 계산 시각, 다시 계산한 회차, 읽은 Silver 버전이 남습니다. 다음 갱신은 이 버전 뒤의 Silver 커밋만 봅니다. 별도 체크포인트는 없으며, Spark Gold가 쓰던 `gold_checkpoint` 디렉터리는 지워도 됩니다.
+- Gold 테이블이나 매니페스트가 없으면 첫 갱신이 전체 계산을 합니다. Gold를 Silver 보존 기간(7일)보다 오래 멈춰 읽을 파일이 정리된 경우도 마찬가지입니다.
+- DuckDB `delta` 확장은 첫 실행 때 인터넷에서 `~/.duckdb`로 내려받습니다.
 
-전체를 다시 계산해야 할 때는 Silver와 Gold 스트림을 멈춘 뒤 `--full`로 한 번 실행합니다. 집계 규칙을 바꿨을 때, 또는 Silver 로그의 `removed`가 0보다 클 때(후원·선물 충돌로 이미 끝난 회차의 행이 지워진 경우) 필요합니다.
+전체를 다시 계산해야 할 때는 Gold만 멈춘 뒤 `--full`로 한 번 실행합니다. Silver는 계속 돌아도 됩니다. 집계 규칙을 바꿨을 때, 또는 회차 기록을 손으로 고쳤을 때 필요합니다. Silver의 후원·선물 충돌 삭제는 지워진 파일까지 읽어 다음 갱신이 반영하므로 `--full`이 필요 없습니다.
 
-운영 주기: 하루 방송이 모두 끝난 뒤 Silver 로그에서 `"removed":0`이 아닌 배치가 있었는지 확인하고, 있으면 `--full`을 한 번 실행합니다. 진행 중인 회차의 삭제는 스트림이 자동으로 반영하므로 끝난 회차만 대상입니다.
-
-```bash
-grep -h '\[spark-silver\]' data/logs/silver-*.log | grep -v '"removed":0'
-```
-
-Gold가 `Sessions … overlap` 또는 `… ends before it starts` 오류로 멈추면, 메시지에 적힌 채널의 `monitoring_sessions` 행을 고칩니다. Collector가 같은 시계로 기록하므로 SQLite를 손으로 고쳤거나 시계가 뒤로 점프했을 때만 생깁니다. 겹친 회차의 `started_at`/`ended_at`을 실제 수집 구간에 맞추거나 잘못 만든 행을 지운 뒤, `--full`을 한 번 실행하고 Gold 스트림을 다시 시작합니다. 회차 행을 손으로 지운 경우에도 `--full`이 Gold의 해당 행을 정리합니다.
+Gold가 `Sessions … overlap` 또는 `… ends before it starts` 오류로 멈추면, 메시지에 적힌 채널의 `monitoring_sessions` 행을 고칩니다. Collector가 같은 시계로 기록하므로 SQLite를 손으로 고쳤거나 시계가 뒤로 점프했을 때만 생깁니다. 겹친 회차의 `started_at`/`ended_at`을 실제 수집 구간에 맞추거나 잘못 만든 행을 지운 뒤, `--full`을 한 번 실행하고 Gold 갱신 루프를 다시 시작합니다. 회차 행을 손으로 지운 경우에도 `--full`이 Gold의 해당 행을 정리합니다.
 
 ```bash
-.venv/bin/spark-submit --properties-file spark/conf/local.properties \
-  spark/silver_to_gold.py --properties-file spark/conf/local.properties --full
+.venv/bin/python spark/silver_to_gold.py --properties-file spark/conf/local.properties --full
 ```
 
 배치 간격은 Bronze `spark.streaming.trigger.interval`(로컬 5초), Silver `app.silver.trigger.interval`(10초), Gold `app.gold.trigger.interval`(10초)입니다. 층별 키가 없으면 Bronze 값을 따릅니다. 간격을 정한 근거와 검토한 다른 방식은 [Gold 실시간 갱신 방식 결정](docs/decisions/2026-10-18-gold-live-refresh.md)에, 지표 정의와 방송 날짜·수집 공백 규칙은 [Gold 계약](docs/gold-data-contract.md)에 있습니다.
@@ -340,7 +333,7 @@ launchctl kickstart gui/$(id -u)/com.chzzk.delta-vacuum         # 예약과 같�
 - 예약은 `~/Library/LaunchAgents/com.chzzk.delta-vacuum.plist` launchd 에이전트입니다. cron과 달리 맥이 잠든 사이 지나간 03:00 실행을 깨어난 뒤 한 번 돌립니다. cron은 놓친 실행을 그냥 건너뛰어서 노트북에서는 정리가 빠졌습니다. 예전에 `install-cron`으로 등록했다면 같은 시각에 두 번 돌지 않게 옛 줄을 지우세요: `crontab -l | grep -v chzzk-delta-vacuum | crontab -`.
 - launchd는 셸의 `JAVA_HOME`을 물려받지 않으므로 `install-launchd`가 등록할 때 찾은 JDK를 `SPARK_JAVA_HOME`으로 plist에 넣습니다. JDK를 바꾸면 다시 등록하세요. 등록 내용은 `print-launchd`로 미리 볼 수 있습니다.
 
-- 보존 기간: Bronze·Silver는 지운 파일 7일·로그 30일, Gold는 둘 다 1일입니다. Gold는 10초마다 행을 다시 쓰고 `--full`로 다시 만들 수 있어 길게 보존할 이유가 없습니다. Silver와 Gold의 스트림 체크포인트가 각각 Bronze·Silver 버전을 가리키므로, 스트림을 7일 넘게 멈출 계획이 아니라면 Bronze·Silver 보존 기간을 줄이지 마세요.
+- 보존 기간: Bronze·Silver는 지운 파일 7일·로그 30일, Gold는 둘 다 1일입니다. Gold는 10초마다 행을 다시 쓰고 `--full`로 다시 만들 수 있어 길게 보존할 이유가 없습니다. Silver 스트림 체크포인트와 Gold 매니페스트가 각각 Bronze·Silver 버전을 가리키므로, 스트림을 7일 넘게 멈출 계획이 아니라면 Bronze·Silver 보존 기간을 줄이지 마세요. Gold는 그보다 오래 멈추면 다음 시작 때 전체 계산으로 돌아갑니다.
 - 기본 설정 파일은 `spark/conf/local.properties`이고 `--properties-file`로 바꿀 수 있습니다(`delta_maintenance.py --properties-file <파일> install-launchd`처럼 명령 앞에 둡니다). `install-launchd`에 지정하면 그 절대 경로가 plist에 고정됩니다. 상대 경로를 쓰므로 저장소 루트에서 실행합니다(launchd 에이전트도 루트에서 실행합니다). 실행 로그는 `data/logs/delta_maintenance.log`이고, 테이블마다 `<경로>: vacuumed` 줄이 남습니다.
 - 보존 기간 속성은 값이 다를 때만 바꿉니다. 속성 변경은 메타데이터 커밋이라 그 순간 실행 중인 스트림의 쓰기와 충돌할 수 있으므로, 처음 한 번은 스트림을 멈춘 상태에서 실행하는 편이 안전합니다.
 - 다른 테이블만 정리하려면 `run --table-path <경로>`를 반복해 지정합니다. 이때는 `--deleted-file-retention`, `--log-retention` 값이 적용됩니다.
@@ -535,6 +528,7 @@ GCS용 프로필을 명시적으로 사용할 때만 ADC를 준비합니다. 기
 - Spark Bronze job 단위 테스트
 - Silver 분류·검증·중복·충돌 처리 및 실행 설정 테스트
 - Gold 방송 회차 입력, 갱신 대상 판정, 층별 배치 간격 설정 검증
+- Gold DuckDB 집계: 회차 경계, 지표 정의, 수집 공백 판정, 증분 갱신과 전체 재계산의 일치, 이벤트 없는 회차 종료, Silver 삭제 반영, 전체 계산 폴백(JVM 불필요)
 
 권장 실행:
 
@@ -558,12 +552,6 @@ Spark 네이티브 Silver가 Python 기준 구현과 같은 결과를 내는지�
 
 ```bash
 .venv/bin/python tests/check_silver_native.py --real
-```
-
-Gold의 회차 경계, 지표 정의, 수집 공백 판정, 스트림 증분 결과와 전체 재계산의 일치, 이벤트 없는 회차 종료 반영, Silver 삭제 커밋에서의 스트림 유지와 `--full` 보정은 아래 검사로 확인합니다.
-
-```bash
-.venv/bin/python tests/check_gold.py
 ```
 
 ## 참고

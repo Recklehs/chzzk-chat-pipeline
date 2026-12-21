@@ -1,14 +1,16 @@
-"""Silver Delta + Collector sessions -> two Gold Delta tables.
+"""Silver Delta + Collector sessions -> two Gold Delta tables, computed with DuckDB and written with delta-rs.
 
-Default: a stream that rewrites only the minutes touched since the last trigger and rebuilds the sessions
-holding them from minute rows.
---full: recompute everything from a pinned Silver snapshot (first build, reconciliation).
+Default: every trigger rewrites only the minutes that Silver files added or removed since the last refresh touched,
+and rebuilds the sessions holding them from minute rows.
+--full: recompute everything from the current Silver snapshot (first build, reconciliation).
+
+Gold stays in this Spark folder for its settings and paths, but needs no JVM; see
+docs/decisions/2026-11-08-gold-duckdb.md.
 """
 import argparse
 from contextlib import closing, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from functools import reduce
 import json
 from pathlib import Path
 import re
@@ -17,6 +19,7 @@ import sqlite3
 import sys
 import threading
 import time
+from urllib.parse import unquote
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,8 +36,6 @@ SOURCES = ('chat_messages', 'donations', 'subscription_notifications', 'subscrip
 COUNTS = ('chat_count', 'blinded_chat_count', 'donation_count', 'anonymous_donation_count',
           'donation_amount_currency', 'other_pay_type_donation_count',
           'subscription_notification_count', 'subscription_gift_count')
-SESSION_SCHEMA = ('session_id long, channel_id string, channel_name string, started_at timestamp, '
-                  'ended_at timestamp, effective_end timestamp, stop_reason string, broadcast_date_kst date')
 CHANNEL_ID = re.compile(r'[0-9A-Za-z_-]+')
 
 
@@ -42,7 +43,6 @@ CHANNEL_ID = re.compile(r'[0-9A-Za-z_-]+')
 class GoldSettings:
     silver: object  # spark.bronze_to_silver.SilverSettings
     gold_path: str
-    checkpoint_path: str
     control_db: str
     processing_time: str
     full: bool = False
@@ -58,16 +58,15 @@ def load_settings(argv=None):
     props = parse_properties_file(args.properties_file)
     base = Path(silver.bronze_path).parent
     gold = Path(props.get('app.gold.path', str(base / 'gold'))).expanduser().resolve()
-    checkpoint = Path(props.get('app.gold.checkpoint.path', str(base / 'gold_checkpoint'))).expanduser().resolve()
     control_db = Path(props.get('app.control.db.path', 'data/control.db')).expanduser().resolve()
     paths = [Path(p).expanduser().resolve() for p in (silver.bronze_path, silver.runtime.checkpoint_path,
-                                                      silver.output_path, silver.checkpoint_path)] + [gold, checkpoint]
+                                                      silver.output_path, silver.checkpoint_path)] + [gold]
     for i, path in enumerate(paths):
         if any(path == other or path in other.parents or other in path.parents for other in paths[i+1:]):
             raise ValueError('Bronze/Silver/Gold paths and checkpoints must not overlap')
     interval = props.get('app.gold.trigger.interval', silver.runtime.processing_time)
     seconds(interval)  # fail fast on an interval the timer cannot follow
-    return GoldSettings(silver, str(gold), str(checkpoint), str(control_db), interval, args.full)
+    return GoldSettings(silver, str(gold), str(control_db), interval, args.full)
 
 
 def seconds(interval):
@@ -150,7 +149,7 @@ def overlapping(sessions, ranges):
 
 
 def replace_conditions(session_ids, ranges):
-    """Delta replaceWhere predicates for the rows one incremental refresh rewrites.
+    """delta-rs overwrite predicates (DataFusion SQL) for the rows one incremental refresh rewrites.
 
     `ranges` maps channel -> (first, last) minute in epoch micros; every row of that channel in the range is rewritten.
     """
@@ -158,114 +157,136 @@ def replace_conditions(session_ids, ranges):
         if not CHANNEL_ID.fullmatch(channel):
             raise ValueError(f'Unexpected channel_id {channel!r}')
     ids = ', '.join(str(int(i)) for i in sorted(session_ids))
-    minutes = ' OR '.join(f"(channel_id = '{c}' AND minute_start BETWEEN timestamp_micros({int(lo)}) AND timestamp_micros({int(hi)}))"
+    minutes = ' OR '.join(f"(channel_id = '{c}' AND minute_start BETWEEN to_timestamp_micros({int(lo)}) AND to_timestamp_micros({int(hi)}))"
                           for c, (lo, hi) in sorted(ranges.items()))
     return minutes or None, f'session_id IN ({ids})' if ids else None
 
 
-def small_frame(spark, rows, schema):
-    """DataFrame from a few dict rows via Arrow, which the JVM reads directly.
+def changed_files(table_path, after, upto):
+    """Data files that commits after..upto added or removed; dataChange=false commits (compaction) only move rows.
 
-    A plain list goes through a Python worker per default partition, so every refresh kept local[*] workers alive.
-    Timestamps must be timezone-aware: Arrow reads a naive datetime as UTC, the list path as the session time zone.
+    Removed files stay on disk until VACUUM, so a deleted Silver row still names the minute Gold must rewrite.
     """
+    files = []
+    for version in range(after + 1, upto + 1):
+        for line in (Path(table_path) / '_delta_log' / f'{version:020d}.json').read_text().splitlines():
+            action = json.loads(line)
+            change = action.get('add') or action.get('remove')
+            if change and change.get('dataChange', True):
+                files.append(str(Path(table_path) / unquote(change['path'])))
+    return files
+
+
+def quote(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def connect():
+    import duckdb
+    con = duckdb.connect()
+    con.sql("INSTALL delta; LOAD delta; SET TimeZone = 'UTC'")
+    return con
+
+
+def silver_versions(silver_path):
+    from deltalake import DeltaTable
+    return {t: DeltaTable(f'{silver_path}/{t}').version() for t in SOURCES}
+
+
+def session_table(sessions):
     import pyarrow as pa
-    from pyspark.sql.pandas.types import to_arrow_schema
-    from pyspark.sql.types import StructType
-    struct = StructType.fromDDL(schema)
-    return spark.createDataFrame(pa.Table.from_pylist(rows, schema=to_arrow_schema(struct)), struct)
+    ts = pa.timestamp('us', tz='UTC')
+    return pa.Table.from_pylist(sessions, schema=pa.schema([
+        ('session_id', pa.int64()), ('channel_id', pa.string()), ('channel_name', pa.string()), ('started_at', ts),
+        ('ended_at', ts), ('effective_end', ts), ('stop_reason', pa.string()), ('broadcast_date_kst', pa.date32())]))
 
 
-def assign_sessions(spark, events, sessions):
-    """Left-join events to the session whose [started_at, effective_end) holds their event_time."""
-    from pyspark.sql import functions as F
-    windows = F.broadcast(small_frame(spark, sessions, SESSION_SCHEMA).select(
-        F.col('session_id'), F.col('channel_id').alias('s_channel'), 'broadcast_date_kst', 'started_at', 'effective_end'))
-    joined = events.join(windows, (events.channel_id == F.col('s_channel'))
-                         & (events.event_time >= F.col('started_at')) & (events.event_time < F.col('effective_end')), 'left')
-    return joined.drop('s_channel', 'effective_end')
+def minutes_sql(silver_path, windows=None):
+    """Silver events -> one row per channel, minute and session. Needs `sessions` and, with windows, `windows`.
 
-
-def tagged_events(spark, silver_path, sessions, versions=None, windows=None):
-    """One row per Silver event with metric flags and its session.
-
-    `windows` [(channel_id, start, end)] limits the events read; a join keeps it one small plan for many windows.
+    `windows` (low, high) narrows the scan with plain literals Delta can skip files on; the semi-join to `windows`
+    then keeps each channel's exact range.
     """
-    from pyspark.sql import functions as F
-    zero = F.lit(0).cast('long')
-    extra = {
-        'chat_messages': [F.lit(1).alias('chat_count'),
-                          (F.col('message_status') == 'CBOTBLIND').cast('long').alias('blinded_chat_count'),
-                          F.col('actor_user_id').alias('chatter')],
-        'donations': [F.lit(1).alias('donation_count'), F.col('is_anonymous').cast('long').alias('anonymous_donation_count'),
-                      F.when(F.col('pay_type') == 'CURRENCY', F.col('pay_amount')).otherwise(zero).alias('donation_amount_currency'),
-                      (F.col('pay_type') != 'CURRENCY').cast('long').alias('other_pay_type_donation_count')],
-        'subscription_notifications': [F.lit(1).alias('subscription_notification_count')],
-        'subscription_gifts': [F.lit(1).alias('subscription_gift_count')],
-    }
-    events = None
-    for table in SOURCES:
-        reader = spark.read.format('delta')
-        if versions:
-            reader = reader.option('versionAsOf', versions[table])
-        df = reader.load(f'{silver_path}/{table}')
-        if windows:
-            # One overall time range lets Delta skip files; the join below picks the exact windows.
-            df = df.filter((F.col('event_time') >= F.lit(min(w[1] for w in windows)))
-                           & (F.col('event_time') < F.lit(max(w[2] for w in windows))))
-        df = df.select('channel_id', 'event_time', *extra[table])
-        events = df if events is None else events.unionByName(df, allowMissingColumns=True)
+    scope = semi = ''
     if windows:
-        scope = F.broadcast(small_frame(spark, [dict(zip(('w_channel', 'w_start', 'w_end'), w)) for w in windows],
-                                        'w_channel string, w_start timestamp, w_end timestamp'))
-        events = events.join(scope, (events.channel_id == scope.w_channel) & (events.event_time >= scope.w_start)
-                             & (events.event_time < scope.w_end), 'left_semi')
-    return assign_sessions(spark, events.fillna(0, subset=list(COUNTS)), sessions)
+        scope = (f" WHERE event_time >= {quote(windows[0].isoformat())}::TIMESTAMPTZ"
+                 f" AND event_time < {quote(windows[1].isoformat())}::TIMESTAMPTZ")
+        semi = (' WHERE EXISTS (SELECT 1 FROM windows w WHERE w.channel_id = ev.channel_id'
+                ' AND ev.event_time >= w.w_start AND ev.event_time < w.w_end)')
+    scan = lambda table: f'delta_scan({quote(f"{silver_path}/{table}")}){scope}'
+    sums = ', '.join(f'sum({c})::BIGINT {c}' for c in COUNTS)
+    return f"""
+WITH ev AS (
+  SELECT channel_id, event_time, 1 chat_count, coalesce((message_status = 'CBOTBLIND')::BIGINT, 0) blinded_chat_count,
+         0 donation_count, 0 anonymous_donation_count, 0 donation_amount_currency, 0 other_pay_type_donation_count,
+         0 subscription_notification_count, 0 subscription_gift_count, actor_user_id chatter
+  FROM {scan('chat_messages')}
+  UNION ALL
+  SELECT channel_id, event_time, 0, 0, 1, coalesce(is_anonymous::BIGINT, 0),
+         coalesce(CASE WHEN pay_type = 'CURRENCY' THEN pay_amount ELSE 0 END, 0),
+         coalesce((pay_type <> 'CURRENCY')::BIGINT, 0), 0, 0, NULL
+  FROM {scan('donations')}
+  UNION ALL SELECT channel_id, event_time, 0, 0, 0, 0, 0, 0, 1, 0, NULL FROM {scan('subscription_notifications')}
+  UNION ALL SELECT channel_id, event_time, 0, 0, 0, 0, 0, 0, 0, 1, NULL FROM {scan('subscription_gifts')}
+)
+SELECT ev.channel_id, date_trunc('minute', ev.event_time) minute_start, s.session_id, s.broadcast_date_kst, {sums},
+       count(DISTINCT chatter) unique_chatters, min(ev.event_time) first_event_at, max(ev.event_time) last_event_at
+FROM ev LEFT JOIN sessions s
+  ON ev.channel_id = s.channel_id AND ev.event_time >= s.started_at AND ev.event_time < s.effective_end
+{semi}
+GROUP BY ALL
+"""
 
 
-def minute_activity(events):
-    from pyspark.sql import functions as F
-    return (events.withColumn('minute_start', F.date_trunc('minute', 'event_time'))
-            .groupBy('channel_id', 'minute_start', 'session_id', 'broadcast_date_kst')
-            .agg(*[F.sum(c).cast('long').alias(c) for c in COUNTS], F.countDistinct('chatter').alias('unique_chatters'),
-                 F.min('event_time').alias('first_event_at'), F.max('event_time').alias('last_event_at')))
+def sessions_sql(minutes):
+    """Session rows built from minute rows alone, so a refresh never has to reread a session's Silver events.
+
+    `minutes` is a relation of Gold minute rows; `sessions` holds the sessions to build.
+    """
+    sums = ', '.join(f'sum({c})::BIGINT {c}' for c in COUNTS)
+    zeros = ', '.join(f'coalesce(t.{c}, 0) {c}' for c in COUNTS)
+    minute = lambda c: f'epoch_us({c}) // {MINUTE_US}'
+    return f"""
+WITH spans AS (
+  SELECT *, {minute('started_at')} first_minute, {minute("effective_end - INTERVAL 1 MICROSECOND")} last_minute
+  FROM sessions),
+gaps AS (
+  -- Empty minutes before each event minute, counting from the session's first minute for the first one.
+  SELECT m.*, {minute('m.minute_start')} - coalesce(lag({minute('m.minute_start')}) OVER (
+           PARTITION BY m.session_id ORDER BY m.minute_start), sp.first_minute - 1) - 1 empty_before
+  FROM {minutes} m JOIN spans sp USING (session_id)),
+totals AS (
+  SELECT session_id, {sums}, count(*) active_minutes, min(first_event_at) first_event_at,
+         max(last_event_at) last_event_at, max({minute('minute_start')}) last_event_minute,
+         max(empty_before) max_inner_gap
+  FROM gaps GROUP BY session_id),
+peaks AS (
+  SELECT session_id, minute_start peak_minute_start, chat_count peak_minute_chat_count FROM {minutes}
+  WHERE session_id IS NOT NULL AND chat_count > 0
+  QUALIFY row_number() OVER (PARTITION BY session_id ORDER BY chat_count DESC, minute_start) = 1),
+joined AS (
+  SELECT sp.*, {zeros}, coalesce(t.active_minutes, 0) active_minutes, t.first_event_at, t.last_event_at,
+         t.last_event_minute, t.max_inner_gap, p.peak_minute_start, p.peak_minute_chat_count,
+         (epoch_us(sp.effective_end) / 1e6 - epoch_us(sp.started_at) / 1e6) / 60 duration_minutes
+  FROM spans sp LEFT JOIN totals t USING (session_id) LEFT JOIN peaks p USING (session_id)),
+gapped AS (
+  -- The longest run of calendar minutes with no event, the same runs the dashboard shades as gaps.
+  SELECT *, CASE WHEN duration_minutes > 0 THEN chat_count / duration_minutes END chats_per_minute,
+         (CASE WHEN last_event_at IS NULL THEN greatest(last_minute - first_minute + 1, 0)
+               ELSE greatest(max_inner_gap, last_minute - last_event_minute) END)::DOUBLE max_gap_minutes
+  FROM joined)
+SELECT * EXCLUDE (effective_end, first_minute, last_minute, last_event_minute, max_inner_gap),
+       CASE WHEN last_event_at IS NULL THEN 'NO_DATA' WHEN max_gap_minutes >= {GAP_MINUTES} THEN 'CHECK_GAP'
+            ELSE 'OK' END data_status
+FROM gapped
+"""
 
 
-def broadcast_sessions(spark, minutes, sessions):
-    """Session rows built from minute rows alone, so a refresh never has to reread a session's Silver events."""
-    from pyspark.sql import Window, functions as F
-    seconds = lambda c: F.unix_micros(c) / 1e6
-    minute_index = lambda c: F.floor(F.unix_micros(c) / MINUTE_US)
-    spans = (small_frame(spark, sessions, SESSION_SCHEMA)
-             .withColumn('first_minute', minute_index('started_at'))
-             .withColumn('last_minute', minute_index(F.col('effective_end') - F.expr('INTERVAL 1 MICROSECOND'))))
-    in_session = (minutes.filter(F.col('session_id').isNotNull())
-                  .join(spans.select('session_id', 'first_minute'), 'session_id')
-                  .withColumn('minute', minute_index('minute_start')))
-    # Empty minutes before each event minute, counting from the session's first minute for the first one.
-    previous = F.coalesce(F.lag('minute').over(Window.partitionBy('session_id').orderBy('minute')), F.col('first_minute') - 1)
-    totals = (in_session.withColumn('empty_before', F.col('minute') - previous - 1)
-              .groupBy('session_id')
-              .agg(*[F.sum(c).cast('long').alias(c) for c in COUNTS], F.count('*').alias('active_minutes'),
-                   F.min('first_event_at').alias('first_event_at'), F.max('last_event_at').alias('last_event_at'),
-                   F.max('minute').alias('last_event_minute'), F.max('empty_before').alias('max_inner_gap')))
-    ranked = Window.partitionBy('session_id').orderBy(F.desc('chat_count'), 'minute_start')
-    peaks = (minutes.filter(F.col('session_id').isNotNull() & (F.col('chat_count') > 0))
-             .withColumn('rank', F.row_number().over(ranked)).filter('rank = 1')
-             .select('session_id', F.col('minute_start').alias('peak_minute_start'),
-                     F.col('chat_count').alias('peak_minute_chat_count')))
-    duration = (seconds('effective_end') - seconds('started_at')) / 60
-    # The longest run of calendar minutes with no event, the same runs the dashboard shades as gaps.
-    max_gap = F.when(F.col('last_event_at').isNull(), F.greatest(F.col('last_minute') - F.col('first_minute') + 1, F.lit(0))).otherwise(
-        F.greatest(F.col('max_inner_gap'), F.col('last_minute') - F.col('last_event_minute')))
-    result = (spans.join(totals, 'session_id', 'left').join(peaks, 'session_id', 'left')
-              .fillna(0, subset=[*COUNTS, 'active_minutes'])
-              .withColumn('duration_minutes', duration)
-              .withColumn('chats_per_minute', F.when(duration > 0, F.col('chat_count') / duration))
-              .withColumn('max_gap_minutes', max_gap.cast('double'))
-              .withColumn('data_status', F.when(F.col('last_event_at').isNull(), 'NO_DATA')
-                          .when(F.col('max_gap_minutes') >= GAP_MINUTES, 'CHECK_GAP').otherwise('OK')))
-    return result.drop('effective_end', 'first_minute', 'last_minute', 'last_event_minute', 'max_inner_gap')
+def read_manifest(gold_path):
+    try:
+        return json.loads((Path(gold_path) / '_gold_manifest.json').read_text())
+    except FileNotFoundError:
+        return {}
 
 
 def write_manifest(gold_path, manifest):
@@ -274,89 +295,83 @@ def write_manifest(gold_path, manifest):
     pending.replace(Path(gold_path) / '_gold_manifest.json')
 
 
-def run(spark, silver_path, gold_path, control_db, now=None):
-    """Full recompute from one pinned version of each Silver table."""
-    from delta.tables import DeltaTable
+def run(con, silver_path, gold_path, control_db, now=None):
+    """Full recompute. Versions are read first: a Silver commit landing during the read is counted now and its
+    minutes are rewritten again by the next refresh, which is harmless because rewrites replace rows."""
+    from deltalake import write_deltalake
     now = now or datetime.now(timezone.utc)
-    versions = {t: DeltaTable.forPath(spark, f'{silver_path}/{t}').history(1).first()['version'] for t in SOURCES}
-    sessions = read_sessions(control_db, now)
-    events = tagged_events(spark, silver_path, sessions, versions).cache()
-    minutes = minute_activity(events).cache()
-    try:
-        outputs = {'channel_minute_activity': minutes,
-                   'broadcast_sessions': broadcast_sessions(spark, minutes, sessions)}
-        for table, df in outputs.items():
-            df.write.format('delta').mode('overwrite').option('overwriteSchema', 'true').save(f'{gold_path}/{table}')
-    finally:
-        minutes.unpersist()
-        events.unpersist()
+    Path(gold_path).mkdir(parents=True, exist_ok=True)
+    # Until both tables are rewritten the old manifest would point a refresh at a half-old Gold; without it the
+    # next refresh starts over with a full run.
+    (Path(gold_path) / '_gold_manifest.json').unlink(missing_ok=True)
+    versions = silver_versions(silver_path)
+    con.register('sessions', session_table(read_sessions(control_db, now)))
+    minutes = con.sql(minutes_sql(silver_path)).to_arrow_table()
+    con.register('minutes', minutes)
+    outputs = {'channel_minute_activity': minutes, 'broadcast_sessions': con.sql(sessions_sql('minutes')).to_arrow_table()}
+    for table, rows in outputs.items():
+        write_deltalake(f'{gold_path}/{table}', rows, mode='overwrite', schema_mode='overwrite')
     manifest = {'mode': 'full', 'computed_at': now.isoformat(), 'silver_path': silver_path, 'silver_versions': versions,
                 'control_db_path': control_db, 'gap_minutes': GAP_MINUTES}
     write_manifest(gold_path, manifest)
     return manifest
 
 
-def refresh(spark, silver_path, gold_path, control_db, events=None, now=None):
-    """Rewrite only the minutes that new events or Collector records touched, then the sessions holding them.
+def refresh(con, silver_path, gold_path, control_db, now=None):
+    """Rewrite only the minutes that Silver changes or Collector records touched, then the sessions holding them.
 
+    The manifest keeps the Silver version each table was read up to; files committed after it name the new events.
     Session rows come from minute rows, so an ongoing session without new events rereads no Silver at all.
     """
-    from pyspark.sql import functions as F
+    import duckdb
+    from deltalake import write_deltalake
     now = now or datetime.now(timezone.utc)
     minutes_path, sessions_path = f'{gold_path}/channel_minute_activity', f'{gold_path}/broadcast_sessions'
-    # Gold from before session rows were built from minute rows lacks per-minute event times and still has the
-    # session-wide chatter count; rebuild everything once. run() writes minutes first, so check both tables.
-    if (not (Path(sessions_path) / '_delta_log').exists()
-            or 'last_event_at' not in spark.read.format('delta').load(minutes_path).columns
-            or 'unique_chatters' in spark.read.format('delta').load(sessions_path).columns):
-        return run(spark, silver_path, gold_path, control_db, now)
+    previous = read_manifest(gold_path).get('silver_versions')
+    versions = silver_versions(silver_path)
+    # No manifest means a first run, a Gold from before this format or a full run that died midway.
+    if not previous or not (Path(sessions_path) / '_delta_log').exists() or any(versions[t] < previous[t] for t in SOURCES):
+        return run(con, silver_path, gold_path, control_db, now)
+    try:
+        files = [f for t in SOURCES for f in changed_files(f'{silver_path}/{t}', previous[t], versions[t])]
+        ranges = {} if not files else {channel: (low, high) for channel, low, high in con.sql(
+            f"SELECT channel_id, epoch_us(date_trunc('minute', min(event_time))), epoch_us(date_trunc('minute', max(event_time)))"
+            f" FROM read_parquet([{', '.join(map(quote, files))}], union_by_name = true) GROUP BY channel_id").fetchall()}
+    except (FileNotFoundError, duckdb.IOException):
+        # The commit log or a removed file was already cleaned up (Gold stopped longer than the retention).
+        return run(con, silver_path, gold_path, control_db, now)
     sessions = read_sessions(control_db, now)
-    stored = {r.session_id: {'record': (r.channel_id, r.started_us, r.ended_us, r.stop_reason, r.channel_name),
-                             'events': (r.first_us, r.last_us)} for r in
-              spark.read.format('delta').load(sessions_path)
-              .select('session_id', 'channel_id', F.unix_micros('started_at').alias('started_us'),
-                      F.unix_micros('ended_at').alias('ended_us'),
-                      'stop_reason', 'channel_name', F.unix_micros('first_event_at').alias('first_us'),
-                      F.unix_micros('last_event_at').alias('last_us')).collect()}
+    stored = {sid: {'record': (channel, started, ended, reason, name), 'events': (first, last)}
+              for sid, channel, started, ended, reason, name, first, last in con.sql(
+                  'SELECT session_id, channel_id, epoch_us(started_at), epoch_us(ended_at), stop_reason, channel_name, '
+                  f'epoch_us(first_event_at), epoch_us(last_event_at) FROM delta_scan({quote(sessions_path)})').fetchall()}
     rebuilt = changed_sessions(sessions, stored)
-    ranges = {}
-    if events is not None:
-        # Reduce in Spark: an empty checkpoint replays all of Silver, so collect one row per channel.
-        # ponytail: one range per channel, so a late event rewrites every minute since it; split ranges if late events get common
-        minute = lambda c: F.unix_micros(F.date_trunc('minute', c))
-        ranges = {r.channel_id: (r.low, r.high) for r in events.groupBy('channel_id')
-                  .agg(minute(F.min('event_time')).alias('low'), minute(F.max('event_time')).alias('high')).collect()}
+    # ponytail: one range per channel, so a late event rewrites every minute since it; split ranges if late events get common
     ranges = widen_ranges(ranges, sessions, rebuilt, stored)
     # Live sessions get a new duration and trailing gap every trigger even when none of their minutes changed.
     refreshed = rebuilt | overlapping(sessions, ranges) | {s['session_id'] for s in sessions if s['ended_at'] is None}
     minutes_where, sessions_where = replace_conditions(refreshed, ranges)
+    con.register('sessions', session_table(sessions))
     if minutes_where:
-        windows = [(c, EPOCH + timedelta(microseconds=lo), EPOCH + timedelta(microseconds=hi) + timedelta(minutes=1))
-                   for c, (lo, hi) in ranges.items()]
-        (minute_activity(tagged_events(spark, silver_path, sessions, windows=windows)).write.format('delta')
-         .mode('overwrite').option('replaceWhere', minutes_where).save(minutes_path))
+        import pyarrow as pa
+        at = lambda us: EPOCH + timedelta(microseconds=us)
+        windows = [{'channel_id': c, 'w_start': at(lo), 'w_end': at(hi + MINUTE_US)} for c, (lo, hi) in ranges.items()]
+        ts = pa.timestamp('us', tz='UTC')
+        con.register('windows', pa.Table.from_pylist(windows, schema=pa.schema(
+            [('channel_id', pa.string()), ('w_start', ts), ('w_end', ts)])))
+        span = (min(w['w_start'] for w in windows), max(w['w_end'] for w in windows))
+        write_deltalake(minutes_path, con.sql(minutes_sql(silver_path, span)).to_arrow_table(), mode='overwrite',
+                        predicate=minutes_where)
     if sessions_where:
-        minutes = spark.read.format('delta').load(minutes_path).filter(F.col('session_id').isin(sorted(refreshed)))
-        (broadcast_sessions(spark, minutes, [s for s in sessions if s['session_id'] in refreshed]).write.format('delta')
-         .mode('overwrite').option('replaceWhere', sessions_where).save(sessions_path))
-    manifest = {'mode': 'stream', 'computed_at': now.isoformat(), 'silver_path': silver_path,
+        con.register('sessions', session_table([s for s in sessions if s['session_id'] in refreshed]))
+        minutes = f"(SELECT * FROM delta_scan({quote(minutes_path)}) WHERE {sessions_where})"
+        write_deltalake(sessions_path, con.sql(sessions_sql(minutes)).to_arrow_table(), mode='overwrite',
+                        predicate=sessions_where)
+    manifest = {'mode': 'stream', 'computed_at': now.isoformat(), 'silver_path': silver_path, 'silver_versions': versions,
                 'refreshed_sessions': sorted(refreshed), 'refreshed_channels': sorted(ranges),
                 'control_db_path': control_db, 'gap_minutes': GAP_MINUTES}
     write_manifest(gold_path, manifest)
     return manifest
-
-
-def create_query(spark, settings, on_batch):
-    """One stream over the four Silver tables; each micro-batch hands its new events to `on_batch`."""
-    silver_path = settings.silver.output_path
-    # Silver deletes rows only on rare business-key conflicts; skip those commits instead of failing the stream.
-    # A skipped delete stays in Gold until a later event rewrites that minute or --full reconciles it.
-    streams = [spark.readStream.format('delta').option('skipChangeCommits', 'true').load(f'{silver_path}/{t}')
-               .select('channel_id', 'event_time') for t in SOURCES]
-    events = reduce(lambda a, b: a.unionByName(b), streams)
-    return (events.writeStream.option('checkpointLocation', settings.checkpoint_path)
-            .foreachBatch(lambda batch, _batch_id: on_batch(batch))
-            .trigger(processingTime=settings.processing_time).start())
 
 
 @contextmanager
@@ -375,63 +390,27 @@ def gold_lock(settings):
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def create_gold_session(runtime):
-    from spark.kafka_raw_to_bronze import create_spark_session
-    spark = create_spark_session(runtime, kafka=False)
-    # The shared session turns these on for Bronze's small files. Gold rewrites a few rows per trigger, where the
-    # pre-write shuffle and post-commit compaction cost more than the write itself.
-    spark.conf.set('spark.databricks.delta.optimizeWrite.enabled', 'false')
-    spark.conf.set('spark.databricks.delta.autoCompact.enabled', 'false')
-    return spark
-
-
 def main(argv=None):
-    from spark.bronze_to_silver import writer_lock
     settings = load_settings(argv)
-    silver = settings.silver
-    runtime = replace(silver.runtime, spark_app_name='chzzk-silver-to-gold')
-    args = (silver.output_path, settings.gold_path, settings.control_db)
+    args = (settings.silver.output_path, settings.gold_path, settings.control_db)
     with gold_lock(settings):
+        con = connect()
         if settings.full:
-            # Holding the Silver writer lock keeps a Silver batch from landing between our table reads.
-            with writer_lock(silver):
-                spark = create_gold_session(runtime)
-                try:
-                    manifest = run(spark, *args)
-                finally:
-                    spark.stop()
-            print('[spark-gold] ' + json.dumps(manifest), flush=True)
+            print('[gold] ' + json.dumps(run(con, *args)), flush=True)
             return
-        spark = create_gold_session(runtime)
-        lock, last = threading.Lock(), [time.monotonic()]
-        def refresh_once(events=None):
-            # The stream thread (new events) and the timer below (ongoing/ended sessions) both write Gold.
-            with lock:
-                manifest = refresh(spark, *args, events=events)
-                last[0] = time.monotonic()
-            print('[spark-gold] ' + json.dumps(manifest), flush=True)
-        stopped = False
-        def request_stop(_signum, _frame):
-            nonlocal stopped
-            stopped = True
-        previous = {sig: signal.signal(sig, request_stop) for sig in (signal.SIGINT, signal.SIGTERM)}
-        query = None
+        stop = threading.Event()
+        previous = {sig: signal.signal(sig, lambda *_: stop.set()) for sig in (signal.SIGINT, signal.SIGTERM)}
         try:
-            query = create_query(spark, settings, refresh_once)
-            print('SPARK_GOLD_READY', flush=True)
+            print('GOLD_READY', flush=True)
             interval = seconds(settings.processing_time)
-            # No new Silver rows means no micro-batch, but an ongoing or just-ended session still changes.
-            while not stopped and not query.awaitTermination(1):
-                if time.monotonic() - last[0] >= interval:
-                    refresh_once()
+            # One loop covers both new Silver rows and ongoing or just-ended sessions that receive none.
+            while not stop.is_set():
+                started = time.monotonic()
+                print('[gold] ' + json.dumps(refresh(con, *args)), flush=True)
+                stop.wait(max(0.0, interval - (time.monotonic() - started)))
         finally:
-            try:
-                if query is not None:
-                    query.stop()
-            finally:
-                spark.stop()
-                for sig, handler in previous.items():
-                    signal.signal(sig, handler)
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
 
 
 if __name__ == '__main__':

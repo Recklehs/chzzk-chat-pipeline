@@ -1,6 +1,8 @@
-"""Gold session input contracts; Spark aggregation is covered by tests/check_gold.py."""
+"""Gold session inputs, refresh targets, and DuckDB aggregation over small Silver Delta tables."""
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -102,8 +104,8 @@ def test_rebuilt_sessions_rewrite_every_minute_their_boundaries_moved():
 def test_replace_conditions_cover_channel_minute_ranges_and_sessions():
     minutes, sessions = replace_conditions({2, 1}, {'abc': (60_000_000, 120_000_000), 'd': (0, 0)})
     assert sessions == 'session_id IN (1, 2)'
-    assert minutes == ("(channel_id = 'abc' AND minute_start BETWEEN timestamp_micros(60000000) AND timestamp_micros(120000000))"
-                       " OR (channel_id = 'd' AND minute_start BETWEEN timestamp_micros(0) AND timestamp_micros(0))")
+    assert minutes == ("(channel_id = 'abc' AND minute_start BETWEEN to_timestamp_micros(60000000) AND to_timestamp_micros(120000000))"
+                       " OR (channel_id = 'd' AND minute_start BETWEEN to_timestamp_micros(0) AND to_timestamp_micros(0))")
     # A live session with no new events rewrites its session row only.
     assert replace_conditions({3}, {}) == (None, 'session_id IN (3)')
     assert replace_conditions(set(), {}) == (None, None)
@@ -131,11 +133,163 @@ def test_trigger_intervals_fall_back_per_layer_and_paths_stay_apart(tmp_path):
     props.write_text(f'app.bucket.uri={base}\napp.kafka.bootstrap.servers=localhost:9092\napp.kafka.topic=raw\n'
                      'app.kafka.startingOffsets=earliest\nspark.streaming.trigger.interval=5 seconds\n')
     settings = load_settings(['--properties-file', str(props)])
-    assert (settings.gold_path, settings.checkpoint_path) == (str(base / 'gold'), str(base / 'gold_checkpoint'))
+    assert settings.gold_path == str(base / 'gold')
     assert settings.silver.runtime.processing_time == settings.processing_time == '5 seconds' and not settings.full
     props.write_text(props.read_text() + 'app.silver.trigger.interval=10 seconds\napp.gold.trigger.interval=15 seconds\n')
     settings = load_settings(['--properties-file', str(props), '--full'])
     assert (settings.silver.runtime.processing_time, settings.processing_time, settings.full) == ('10 seconds', '15 seconds', True)
-    props.write_text(props.read_text() + f'app.gold.checkpoint.path={base}/gold/checkpoint\n')
+    props.write_text(props.read_text() + f'app.gold.path={base}/silver/gold\n')
     with pytest.raises(ValueError, match='overlap'):
         load_settings(['--properties-file', str(props)])
+
+
+# Aggregation and refresh over Silver tables holding only the columns Gold reads; the real-data comparison with the
+# former Spark Gold is in docs/decisions/2026-11-08-gold-duckdb.md.
+MS = datetime(2026, 9, 22, 15, 0, tzinfo=timezone.utc)  # 2026-09-23 00:00 KST
+FIRST_SESSIONS = [
+    # Session 1 starts mid-minute at 23:59:30 KST on 9/22 and has a 19-minute silence.
+    (1, 'channel', 'one', '2026-09-22T23:59:30+09:00', '2026-09-23T00:25:00+09:00', 'BROADCAST_ENDED'),
+    # Session 2 is ongoing without data; session 3 on another channel has an event every minute.
+    (2, 'channel', 'one', '2026-09-23T00:30:00+09:00', None, None),
+    (3, 'other', 'two', '2026-09-23T00:00:00+09:00', '2026-09-23T00:05:30+09:00', 'BROADCAST_ENDED')]
+NOW_LIVE = MS + timedelta(hours=1)
+
+
+def at(seconds):
+    return MS + timedelta(seconds=seconds)
+
+
+def silver(path, chats=(), donations=()):
+    """Append events: chats (seconds, user, status[, channel]), donations (seconds, amount, pay_type)."""
+    import pyarrow as pa
+    from deltalake import write_deltalake
+    ts = pa.timestamp('us', tz='UTC')
+    chats = [(*c, 'channel')[:4] for c in chats]
+    tables = {
+        'chat_messages': pa.table({'channel_id': [c[3] for c in chats], 'event_time': pa.array([at(c[0]) for c in chats], ts),
+                                   'message_status': [c[2] for c in chats], 'actor_user_id': [c[1] for c in chats]}),
+        'donations': pa.table({'channel_id': pa.array(['channel'] * len(donations), pa.string()),
+                               'event_time': pa.array([at(d[0]) for d in donations], ts),
+                               'is_anonymous': pa.array([True] * len(donations), pa.bool_()),
+                               'pay_type': pa.array([d[2] for d in donations], pa.string()),
+                               'pay_amount': pa.array([d[1] for d in donations], pa.int64())}),
+        'subscription_notifications': pa.table({'channel_id': pa.array([], pa.string()), 'event_time': pa.array([], ts)}),
+        'subscription_gifts': pa.table({'channel_id': pa.array([], pa.string()), 'event_time': pa.array([], ts)}),
+    }
+    for name, rows in tables.items():
+        write_deltalake(f'{path}/{name}', rows, mode='append')
+
+
+def gold_rows(con, path, table, where='true'):
+    return con.sql(f"SELECT * FROM delta_scan('{path}/{table}') WHERE {where}").to_arrow_table().to_pylist()
+
+
+def snapshot(con, path):
+    return {t: sorted(map(repr, (sorted(r.items()) for r in gold_rows(con, path, t))))
+            for t in ('channel_minute_activity', 'broadcast_sessions')}
+
+
+def update_sessions(db, sql):
+    with sqlite3.connect(db) as con:
+        con.execute(sql)
+
+
+@pytest.fixture
+def gold(tmp_path):
+    from spark.silver_to_gold import connect
+    db = control_db(tmp_path / 'control.db', FIRST_SESSIONS)
+    silver(tmp_path / 'silver',
+           chats=[(-40, 'u0', 'NORMAL'), (-10, 'u1', 'NORMAL'), (5, 'u1', 'CBOTBLIND'), (20, 'u2', 'NORMAL'),
+                  (20 * 60, 'u1', 'NORMAL'), *[(k * 60 + 1, 'u9', 'NORMAL', 'other') for k in range(6)]],
+           donations=[(30, 1000, 'CURRENCY'), (40, 500, 'COIN')])
+    con = connect()
+    references = iter(range(100))
+    def matches_full():
+        from spark.silver_to_gold import run
+        reference = tmp_path / f'reference-{next(references)}'
+        run(con, str(tmp_path / 'silver'), str(reference), db, now=NOW_LIVE)
+        return snapshot(con, tmp_path / 'gold') == snapshot(con, reference)
+    return SimpleNamespace(con=con, db=db, silver=str(tmp_path / 'silver'), path=str(tmp_path / 'gold'),
+                           matches_full=matches_full)
+
+
+def test_full_run_applies_session_boundaries_metrics_and_data_status(gold):
+    from spark.silver_to_gold import run
+    manifest = run(gold.con, gold.silver, gold.path, gold.db, now=NOW_LIVE)
+    assert set(manifest['silver_versions']) == {'chat_messages', 'donations', 'subscription_notifications', 'subscription_gifts'}
+    minutes = {(r['channel_id'], r['minute_start'], r['session_id']): r
+               for r in gold_rows(gold.con, gold.path, 'channel_minute_activity')}
+    outside = minutes[('channel', at(-60), None)]
+    assert outside['chat_count'] == 1 and outside['broadcast_date_kst'] is None, 'event before session start was assigned'
+    first_minute = minutes[('channel', at(-60), 1)]
+    assert first_minute['chat_count'] == 1 and first_minute['broadcast_date_kst'] == date(2026, 9, 22)
+    busy = minutes[('channel', MS, 1)]
+    assert (busy['chat_count'], busy['blinded_chat_count'], busy['unique_chatters']) == (2, 1, 2)
+    assert (busy['donation_count'], busy['anonymous_donation_count'], busy['donation_amount_currency'],
+            busy['other_pay_type_donation_count']) == (2, 2, 1000, 1)
+    sessions = {r['session_id']: r for r in gold_rows(gold.con, gold.path, 'broadcast_sessions')}
+    one, two, three = sessions[1], sessions[2], sessions[3]
+    assert (one['chat_count'], one['donation_amount_currency']) == (4, 1000)
+    assert (one['first_event_at'], one['last_event_at']) == (at(-10), at(20 * 60))
+    # Minutes 23:59 … 00:24 KST; 00:01 … 00:19 hold no event, the same 19 minutes the dashboard shades.
+    assert one['data_status'] == 'CHECK_GAP' and one['max_gap_minutes'] == 19
+    assert 'unique_chatters' not in one
+    assert (one['peak_minute_start'], one['peak_minute_chat_count'], one['active_minutes']) == (MS, 2, 3)
+    assert one['broadcast_date_kst'] == date(2026, 9, 22)
+    assert two['data_status'] == 'NO_DATA' and two['ended_at'] is None and two['duration_minutes'] == 30
+    assert three['data_status'] == 'OK' and three['chat_count'] == 6 and three['max_gap_minutes'] == 0
+
+
+def test_refresh_rewrites_only_what_changed_and_matches_a_full_recompute(gold):
+    from deltalake import DeltaTable
+    from spark.silver_to_gold import refresh
+    step = lambda: refresh(gold.con, gold.silver, gold.path, gold.db, now=NOW_LIVE)
+    assert step()['mode'] == 'full'  # no Gold yet
+    # Without new Silver files or Collector changes only the live session row is rewritten.
+    manifest = step()
+    assert (manifest['refreshed_channels'], manifest['refreshed_sessions']) == ([], [2])
+    # A late chat for ended session 1, a chat in live session 2, one more in session 3 on another channel,
+    # and a chat between sessions 1 and 2.
+    silver(gold.silver, chats=[(5 * 60, 'u3', 'NORMAL'), (45 * 60, 'u5', 'NORMAL'), (2 * 60 + 5, 'u8', 'NORMAL', 'other'),
+                               (27 * 60, 'u4', 'NORMAL')])
+    assert step()['refreshed_channels'] == ['channel', 'other']
+    assert gold.matches_full(), 'late, cross-channel and session-less events'
+    # Session 2 ends at 00:40 without a new event; its 00:45 chat moves to a session-less row instead of vanishing.
+    update_sessions(gold.db, "UPDATE monitoring_sessions SET ended_at='2026-09-23T00:40:00+09:00', "
+                             "stop_reason='BROADCAST_ENDED' WHERE id=2")
+    step()
+    two = gold_rows(gold.con, gold.path, 'broadcast_sessions', 'session_id = 2')[0]
+    assert two['ended_at'] is not None and two['duration_minutes'] == 10 and two['data_status'] == 'NO_DATA'
+    assert gold.matches_full(), 'a session end that leaves an event outside the session'
+    # A session recorded later covers the 00:27 chat that was session-less; it moves, not doubles.
+    update_sessions(gold.db, "INSERT INTO monitoring_sessions VALUES (4,'channel','one','2026-09-23T00:26:00+09:00',"
+                             "'2026-09-23T00:28:00+09:00','BROADCAST_ENDED')")
+    step()
+    assert gold_rows(gold.con, gold.path, 'broadcast_sessions', 'session_id = 4')[0]['chat_count'] == 1
+    assert gold.matches_full(), 'a new session covering a session-less event'
+    # A corrected channel moves session 3 away from channel 'other'; its chats there become session-less.
+    update_sessions(gold.db, "UPDATE monitoring_sessions SET channel_id='third' WHERE id=3")
+    step()
+    assert gold_rows(gold.con, gold.path, 'broadcast_sessions', 'session_id = 3')[0]['data_status'] == 'NO_DATA'
+    assert gold.matches_full(), 'a corrected session channel'
+    # A Silver business-key conflict deletes a donation of an ended session. The rewritten file's removed copy still
+    # names that minute, so the next refresh drops it without --full.
+    DeltaTable(f'{gold.silver}/donations').delete("pay_type = 'CURRENCY'")
+    step()
+    one = gold_rows(gold.con, gold.path, 'broadcast_sessions', 'session_id = 1')[0]
+    assert (one['donation_count'], one['donation_amount_currency']) == (1, 0)
+    assert gold.matches_full(), 'a deleted Silver row'
+
+
+def test_refresh_falls_back_to_a_full_run_when_it_cannot_tell_what_changed(gold):
+    from deltalake import DeltaTable
+    from spark.silver_to_gold import refresh, run
+    run(gold.con, gold.silver, gold.path, gold.db, now=NOW_LIVE)
+    # A full run that died midway removed the manifest first, so a half-old Gold is never refreshed in place.
+    (Path(gold.path) / '_gold_manifest.json').unlink()
+    assert refresh(gold.con, gold.silver, gold.path, gold.db, now=NOW_LIVE)['mode'] == 'full'
+    # Gold stopped longer than the Silver retention: the removed file it would read is gone.
+    DeltaTable(f'{gold.silver}/donations').delete("pay_type = 'COIN'")
+    DeltaTable(f'{gold.silver}/donations').vacuum(retention_hours=0, enforce_retention_duration=False, dry_run=False)
+    assert refresh(gold.con, gold.silver, gold.path, gold.db, now=NOW_LIVE)['mode'] == 'full'
+    assert gold.matches_full()

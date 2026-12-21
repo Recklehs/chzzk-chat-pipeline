@@ -13,7 +13,7 @@ if str(PROJECT_ROOT) not in sys.path:
 DEFAULT_DELETED_FILE_RETENTION = "interval 7 days"
 DEFAULT_LOG_RETENTION = "interval 30 days"
 # Gold rewrites its rows every trigger and can be rebuilt with `silver_to_gold.py --full`, so a week of replaced
-# files buys nothing. Bronze and Silver keep the defaults: Silver and Gold stream checkpoints point at their versions.
+# files buys nothing. Bronze and Silver keep the defaults: Silver's stream checkpoint and Gold's manifest point at their versions.
 GOLD_DELETED_FILE_RETENTION = "interval 1 days"
 GOLD_LOG_RETENTION = "interval 1 days"
 DEFAULT_PROPERTIES_FILE = Path("spark") / "conf" / "local.properties"
