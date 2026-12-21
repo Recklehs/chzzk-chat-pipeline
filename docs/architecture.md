@@ -25,7 +25,7 @@ flowchart TB
         SS["Silver Spark · 별도 프로세스<br/>본문 펼치기 · 정제 · 검증 · 중복 처리"]
         SL[("Silver Delta · 6개 테이블<br/>data/output/local/frames/silver")]
         SC[("Silver checkpoint<br/>data/output/local/frames/silver_checkpoint")]
-        GS["Gold Spark · 별도 프로세스<br/>바뀐 방송 회차만 다시 계산"]
+        GS["Gold DuckDB · 별도 Python 프로세스<br/>바뀐 분과 방송 회차만 다시 계산"]
         GL[("Gold Delta · 2개 테이블<br/>data/output/local/frames/gold")]
         GD["Gold 대시보드 · FastAPI 별도 프로세스<br/>HTTP :8001"]
     end
@@ -56,7 +56,7 @@ flowchart TB
 - Collector 내부 모듈은 하나의 Python 프로세스에서 동작한다. 채널마다 별도 서버를 띄우지 않고 비동기 작업을 만든다.
 - Kafka와 Kafka UI는 각각 Docker 컨테이너다. 기본 Compose에 Collector·Spark·Redis 컨테이너는 없다.
 - Spark는 Collector와 별도로 시작하고 종료한다. 기본 실행 경로에 GCS와 Google 인증은 필요하지 않다.
-- Collector 대시보드는 Collector의 메모리 통계를 보여준다. Spark 결과(Gold)는 별도 Gold 대시보드(:8001)가 보여준다.
+- Collector 대시보드는 Collector의 메모리 통계를 보여준다. 파이프라인 결과(Gold)는 별도 Gold 대시보드(:8001)가 보여준다.
 
 ## 2. Collector 모듈 연결
 
@@ -149,7 +149,7 @@ Silver의 실행 진입점은 [spark/bronze_to_silver.py](../spark/bronze_to_sil
 
 출력은 `chat_messages`, `donations`, `subscription_gifts`, `subscription_notifications`, `unclassified_events`, `quarantine`이다. 분석용 네 테이블과 미분류 테이블은 공통 컬럼을 각 행에 가진다. 통합 부모 테이블이나 집계는 만들지 않는다. [데이터 계약](silver-data-contract.md)에 행의 의미·필수값·키·품질 처리 규칙을 명시한다.
 
-충돌 키를 quarantine에 먼저 저장한 뒤 관련 정상 행을 삭제하므로, 그 사이 장애가 나도 같은 배치 재시도로 제외를 완료한다. 여섯 테이블 전체의 원자적 커밋은 제공하지 않는다. Gold 스트림은 이 삭제 커밋을 `skipChangeCommits`로 건너뛴다. 진행 중인 회차는 트리거마다 다시 계산되어 반영되지만, 끝난 회차는 `--full`을 실행해야 반영된다. Silver 로그의 `removed`가 0보다 크면 `--full`을 실행한다.
+충돌 키를 quarantine에 먼저 저장한 뒤 관련 정상 행을 삭제하므로, 그 사이 장애가 나도 같은 배치 재시도로 제외를 완료한다. 여섯 테이블 전체의 원자적 커밋은 제공하지 않는다. Gold는 삭제 커밋이 지운 파일까지 읽어 그 분을 다시 계산하므로 다음 갱신에서 반영된다.
 
 현재 Silver는 macOS/Linux 로컬 파일시스템의 단일 writer만 지원한다. 파싱·중복 판정은 Spark 식(VARIANT, join, groupBy)으로 executor가 나눠 처리하고 driver에는 행을 모으지 않는다. 같은 입력에서 Python 기준 구현과 결과가 같은지 `tests/check_silver_native.py`로 확인한다([결정 기록](decisions/2026-10-20-silver-native.md)). 계약 변경 시 새 출력과 체크포인트에서 Bronze를 다시 정제한다.
 
@@ -165,7 +165,7 @@ Silver의 실행 진입점은 [spark/bronze_to_silver.py](../spark/bronze_to_sil
 | 선택·이전 경로 | Pub/Sub publisher/bootstrap/watcher, GCS용 dev/prod properties | 코드에 남아 있으나 현재 Kafka+로컬 기본 흐름에서는 사용하지 않음 |
 | 호환 진입점 | `chzzk_control.py`, `kafka_raw_publisher.py` | collector 모듈을 재노출하는 얇은 파일 |
 
-Gold의 실행 진입점은 [spark/silver_to_gold.py](../spark/silver_to_gold.py)다. Silver 분석용 네 테이블을 하나의 스트림으로 읽고, 트리거마다 새 이벤트가 속한 회차와 진행 중이거나 Collector 기록이 바뀐 회차만 다시 집계해 `channel_minute_activity`(채널 × 1분)와 `broadcast_sessions`(방송 회차 1건)의 해당 행을 `replaceWhere`로 교체한다. 새 이벤트가 없어도 드라이버 타이머가 같은 간격으로 회차 종료와 수집 공백을 반영한다. `--full`은 Silver 버전을 고정해 전체를 다시 계산한다. 방송 날짜는 회차 시작 시각의 KST 날짜다. 상세 규칙은 [Gold 계약](gold-data-contract.md), 방식을 고른 근거는 [결정 기록](decisions/2026-10-18-gold-live-refresh.md)에 있다.
+Gold의 실행 진입점은 [spark/silver_to_gold.py](../spark/silver_to_gold.py)다. Spark가 아니라 DuckDB로 계산하고 delta-rs로 쓰는 Python 프로세스다. 트리거마다 지난 갱신 뒤 Silver 분석용 네 테이블에 커밋된 파일에서 새 이벤트가 닿은 분을 찾고, 그 분과 진행 중이거나 Collector 기록이 바뀐 회차만 다시 집계해 `channel_minute_activity`(채널 × 1분)와 `broadcast_sessions`(방송 회차 1건)의 해당 행을 조건부 덮어쓰기로 교체한다. 같은 루프가 새 이벤트 없이도 회차 종료와 수집 공백을 반영한다. `--full`은 전체를 다시 계산한다. Gold만 DuckDB로 옮긴 이유는 [결정 기록](decisions/2026-11-08-gold-duckdb.md)에 있다. 방송 날짜는 회차 시작 시각의 KST 날짜다. 상세 규칙은 [Gold 계약](gold-data-contract.md), 방식을 고른 근거는 [결정 기록](decisions/2026-10-18-gold-live-refresh.md)에 있다.
 
 현재 기본 파이프라인은 프레임 단위 Bronze, 이벤트 단위 Silver, 방송 지표 Gold까지 지원한다. Gold는 [dashboard/app.py](../dashboard/app.py)의 별도 FastAPI 대시보드가 `deltalake`로 직접 읽는다. Collector 대시보드에는 링크만 있고, 대시보드의 "지금 채팅 속도"는 Collector `/channels`의 최근 60초 통계다. 감정·키워드 분석은 아직 연결되어 있지 않다.
 
