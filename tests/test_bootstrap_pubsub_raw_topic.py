@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from collector import bootstrap_pubsub_raw_topic as bootstrap_module
+from collector.pubsub import bootstrap_pubsub_raw_topic as bootstrap_module
 
 
 class FakeAlreadyExists(Exception):

@@ -2,7 +2,7 @@
 
 - 날짜: 2026-11-08
 - 상태: 채택
-- 관련: [Gold 계약](../gold-data-contract.md), [분 단위 증분 갱신 결정](2026-10-21-gold-minute-incremental.md), `spark/silver_to_gold.py`, `tests/test_gold.py`
+- 관련: [Gold 계약](../gold-data-contract.md), [분 단위 증분 갱신 결정](2026-10-21-gold-minute-incremental.md), `pipeline/gold/silver_to_gold.py`, `tests/test_gold.py`
 
 ## 결정
 
@@ -62,7 +62,7 @@ M5 Pro, 같은 로컬 Silver(채팅 등 네 테이블, Bronze 660MB 기준), 202
 - **pyarrow 종료 멈춤:** delta-rs가 Delta를 pyarrow 데이터셋으로 읽은 프로세스는 종료할 때 pyarrow 스레드 풀에서 멈췄다(12번 중 10번). 그래서 읽기는 DuckDB `delta_scan`으로 하고, delta-rs는 쓰기와 버전 조회에만 쓴다.
 - **채널당 범위 하나:** 늦은 이벤트가 오면 그 시각부터 지금까지 그 채널의 분을 다시 계산한다. 이전 결정의 한계 그대로다.
 - **예전 구조 판정 제거:** 분 단위 행에 `last_event_at`이 없는 Gold 같은 예전 구조는 따로 확인하지 않는다. 그런 Gold의 매니페스트에는 Silver 버전이 없으므로 첫 갱신이 전체 계산으로 다시 만든다.
-- **코드 위치:** Silver 설정과 경로를 같이 쓰므로 `spark/silver_to_gold.py`에 남는다.
+- **코드 위치:** Silver 설정과 경로를 같이 쓰므로 Bronze·Silver와 같은 패키지에 둔다. 처음에는 `spark/`에 남겼고, 2026-12-24 단계별 폴더로 나누면서 `pipeline/gold/silver_to_gold.py`로 옮겼다.
 
 ## 검증
 

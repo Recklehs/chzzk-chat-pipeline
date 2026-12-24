@@ -6,7 +6,7 @@ import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from chzzk_control import LiveStatusClient
+from collector.control import LiveStatusClient
 
 
 class DummyResponse:

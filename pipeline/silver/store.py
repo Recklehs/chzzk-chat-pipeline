@@ -3,7 +3,7 @@ import json
 from collections import Counter, defaultdict, deque
 from datetime import date, datetime, timezone
 
-from spark.silver_parser import PARSER_VERSION, SOURCE_KEY, TABLES, quarantine, source_key
+from pipeline.silver.parser import PARSER_VERSION, SOURCE_KEY, TABLES, quarantine, source_key
 
 BUSINESS_KEYS = {
     'donations': ('channel_id', 'donation_id'),
@@ -284,7 +284,7 @@ def validate_bronze_source(batch, bronze_path=None):
 
 def write_batch(batch, batch_id, output_path, bronze_path=None):
     from pyspark.sql import functions as F
-    from spark.silver_parser import parse_frame
+    from pipeline.silver.parser import parse_frame
     spark = batch.sparkSession
     validate_bronze_source(batch, bronze_path)
     initialize_tables(spark, output_path)

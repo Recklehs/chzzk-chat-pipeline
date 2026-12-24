@@ -15,8 +15,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 def load_module():
-    sys.modules.pop("spark.delta_maintenance", None)
-    return importlib.import_module("spark.delta_maintenance")
+    sys.modules.pop("pipeline.delta_maintenance", None)
+    return importlib.import_module("pipeline.delta_maintenance")
 
 
 def make_fake_java_home(tmp_path: Path, name: str, *, supports_vector: bool) -> Path:
@@ -79,7 +79,7 @@ def test_build_launchd_plist_runs_workspace_python_daily_into_logfile():
 
     assert job["Label"] == module.LAUNCHD_LABEL
     assert job["ProgramArguments"] == [
-        str(PROJECT_ROOT / ".venv" / "bin" / "python"), str(PROJECT_ROOT / "spark" / "delta_maintenance.py"), "run"
+        str(PROJECT_ROOT / ".venv" / "bin" / "python"), str(PROJECT_ROOT / "pipeline" / "delta_maintenance.py"), "run"
     ]
     assert job["WorkingDirectory"] == str(PROJECT_ROOT)
     assert job["StartCalendarInterval"] == {"Hour": 3, "Minute": 0}

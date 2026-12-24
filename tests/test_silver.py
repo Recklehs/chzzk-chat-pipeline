@@ -23,7 +23,7 @@ def frame(body=None, cmd=93101, offset=0, **changes):
 
 
 def parse(value):
-    from spark.silver_parser import parse_frame
+    from pipeline.silver.parser import parse_frame
     return parse_frame(value, NOW)
 
 
@@ -93,7 +93,7 @@ def test_event_time_uses_milliseconds_and_kst_without_dropping_old_data():
 
 
 def resolve(incoming, existing=(), quarantined=()):
-    from spark.silver_store import reconcile
+    from pipeline.silver.store import reconcile
     return reconcile(incoming, existing, quarantined, NOW)
 
 
@@ -142,7 +142,7 @@ def test_replay_preserves_same_text_and_subscription_notifications():
 
 
 def test_only_chat_requires_a_message_in_storage_schema():
-    from spark.silver_store import schemas
+    from pipeline.silver.store import schemas
     s=schemas()
     assert not s['chat_messages']['message'].nullable
     assert s['donations']['message'].nullable
@@ -171,7 +171,7 @@ def test_invalid_msg_time_reports_only_the_source_field():
 
 
 def test_empty_batch_does_not_read_bronze_history():
-    from spark.silver_store import validate_bronze_source
+    from pipeline.silver.store import validate_bronze_source
     class EmptyBatch:
         def isEmpty(self):return True
         @property
@@ -181,7 +181,7 @@ def test_empty_batch_does_not_read_bronze_history():
 
 
 def test_runtime_paths_and_lock_prevent_mixed_or_concurrent_writers(tmp_path):
-    from spark.bronze_to_silver import load_settings, writer_lock
+    from pipeline.silver.bronze_to_silver import load_settings, writer_lock
     props=tmp_path/'local.properties'
     base=tmp_path/'data'
     props.write_text(f'app.bucket.uri={base}\napp.kafka.bootstrap.servers=localhost:9092\napp.kafka.topic=raw\napp.kafka.startingOffsets=earliest\n')

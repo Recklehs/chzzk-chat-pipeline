@@ -16,7 +16,7 @@ from test_silver import MS, donation, frame, message
 def main():
     from delta import configure_spark_with_delta_pip
     from pyspark.sql import SparkSession
-    from spark import silver_native, silver_store
+    from pipeline.silver import native as silver_native, store as silver_store
     builder=(SparkSession.builder.master('local[2]').appName('check-silver')
              .config('spark.ui.enabled','false').config('spark.sql.shuffle.partitions','2')
              .config('spark.sql.session.timeZone','UTC')
@@ -94,7 +94,7 @@ def main():
             silver_native.write_batch(df([frame([donation()],cmd=93102,offset=6)]),2,output)
             assert not rows('donations') and len(rows('quarantine'))==4
             print('Delta replay and quarantine-first crash recovery passed.',flush=True)
-            from spark.bronze_to_silver import create_query, load_settings, writer_lock
+            from pipeline.silver.bronze_to_silver import create_query, load_settings, writer_lock
             from pyspark.sql import functions as F
             base=Path(root)/'streaming'
             bronze=base/'bronze'

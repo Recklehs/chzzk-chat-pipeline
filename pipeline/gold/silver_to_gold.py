@@ -4,7 +4,7 @@ Default: every trigger rewrites only the minutes that Silver files added or remo
 and rebuilds the sessions holding them from minute rows.
 --full: recompute everything from the current Silver snapshot (first build, reconciliation).
 
-Gold stays in this Spark folder for its settings and paths, but needs no JVM; see
+Gold shares the settings and paths of the Spark layers in this package, but needs no JVM; see
 docs/decisions/2026-11-08-gold-duckdb.md.
 """
 import argparse
@@ -22,11 +22,11 @@ import time
 from urllib.parse import unquote
 from zoneinfo import ZoneInfo
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from spark.config import parse_properties_file
+from pipeline.config import parse_properties_file
 
 KST = ZoneInfo('Asia/Seoul')
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -49,7 +49,7 @@ class GoldSettings:
 
 
 def load_settings(argv=None):
-    from spark.bronze_to_silver import load_settings as load_silver_settings
+    from pipeline.silver.bronze_to_silver import load_settings as load_silver_settings
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--properties-file', required=True)
     parser.add_argument('--full', action='store_true', help='Recompute every session from the current Silver snapshot and exit')

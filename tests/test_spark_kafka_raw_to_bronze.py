@@ -9,8 +9,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 def load_module():
-    sys.modules.pop("spark.kafka_raw_to_bronze", None)
-    return importlib.import_module("spark.kafka_raw_to_bronze")
+    sys.modules.pop("pipeline.bronze.kafka_raw_to_bronze", None)
+    return importlib.import_module("pipeline.bronze.kafka_raw_to_bronze")
 
 
 def test_runtime_settings_use_external_kafka_env(monkeypatch):

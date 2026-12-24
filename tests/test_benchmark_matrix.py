@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from collector import benchmark_matrix as matrix
+from benchmarks import matrix
 
 
 def test_parse_docker_size_and_io_values():

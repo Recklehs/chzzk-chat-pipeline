@@ -11,9 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 def load_collector_module():
-    sys.modules.pop("chzzk_control", None)
-    sys.modules.pop("chzzk_collector_server", None)
-    return importlib.import_module("chzzk_collector_server")
+    sys.modules.pop("collector.server", None)
+    return importlib.import_module("collector.server")
 
 
 class FakeLiveStatusClient:

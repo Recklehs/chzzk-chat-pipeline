@@ -46,7 +46,7 @@ services:
       - BENCHMARK_LOOP_INPUT=${BENCHMARK_LOOP_INPUT:-false}
       - BENCHMARK_METRICS_LINGER_SECONDS=${BENCHMARK_METRICS_LINGER_SECONDS:-30}
     command: >
-      sh -lc "python -m collector.benchmark_replay
+      sh -lc "python -m benchmarks.replay
       --input $${BENCHMARK_INPUT}
       --output $${BENCHMARK_OUTPUT}
       --run-id $${BENCHMARK_RUN_ID}

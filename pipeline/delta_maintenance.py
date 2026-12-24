@@ -16,7 +16,7 @@ DEFAULT_LOG_RETENTION = "interval 30 days"
 # files buys nothing. Bronze and Silver keep the defaults: Silver's stream checkpoint and Gold's manifest point at their versions.
 GOLD_DELETED_FILE_RETENTION = "interval 1 days"
 GOLD_LOG_RETENTION = "interval 1 days"
-DEFAULT_PROPERTIES_FILE = Path("spark") / "conf" / "local.properties"
+DEFAULT_PROPERTIES_FILE = Path("pipeline") / "conf" / "local.properties"
 DEFAULT_SCHEDULE_HOUR = 3
 DEFAULT_SCHEDULE_MINUTE = 0
 LAUNCHD_LABEL = "com.chzzk.delta-vacuum"
@@ -41,7 +41,7 @@ def delta_tables(*roots: str | Path) -> list[Path]:
 
 def default_tables(properties_file: str | Path) -> list[tuple[Path, str, str]]:
     """Frame Bronze, Silver and Gold tables from the job properties, with each layer's retention."""
-    from spark.silver_to_gold import load_settings
+    from pipeline.gold.silver_to_gold import load_settings
 
     settings = load_settings(["--properties-file", str(properties_file)])
     keep = (DEFAULT_DELETED_FILE_RETENTION, DEFAULT_LOG_RETENTION)
@@ -184,7 +184,7 @@ def run_maintenance(
     configure_spark_java()
 
     if spark_factory is None:
-        from spark.kafka_raw_to_bronze import create_spark_session, load_runtime_settings
+        from pipeline.bronze.kafka_raw_to_bronze import create_spark_session, load_runtime_settings
 
         def spark_factory():
             settings = load_runtime_settings(["--properties-file", str(properties_file)])
@@ -223,7 +223,7 @@ def build_launchd_plist(
     job = {
         "Label": LAUNCHD_LABEL,
         "ProgramArguments": [
-            str(root / ".venv" / "bin" / "python"), str(root / "spark" / "delta_maintenance.py"), *properties, "run"
+            str(root / ".venv" / "bin" / "python"), str(root / "pipeline" / "delta_maintenance.py"), *properties, "run"
         ],
         "WorkingDirectory": str(root),
         # Unlike cron, launchd runs a calendar job missed during sleep once the Mac wakes.

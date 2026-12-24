@@ -4,7 +4,7 @@ from pathlib import Path
 
 
 def test_resolve_active_delta_parquet_paths_applies_add_and_remove_records(tmp_path: Path):
-    from collector.benchmark_input import resolve_active_delta_parquet_paths
+    from benchmarks.input import resolve_active_delta_parquet_paths
 
     log_dir = tmp_path / "_delta_log"
     log_dir.mkdir()
@@ -36,7 +36,7 @@ def test_resolve_active_delta_parquet_paths_applies_add_and_remove_records(tmp_p
 
 
 def test_build_frame_payload_recreates_websocket_batch_payload():
-    from collector.benchmark_input import build_frame_payload
+    from benchmarks.input import build_frame_payload
 
     rows = [
         {
@@ -91,7 +91,7 @@ def test_build_frame_payload_recreates_websocket_batch_payload():
 
 
 def test_build_replay_record_uses_streaming_channel_id_and_received_at():
-    from collector.benchmark_input import build_replay_record
+    from benchmarks.input import build_replay_record
 
     timestamp = datetime(2026, 4, 23, 12, 30, tzinfo=timezone.utc)
     rows = [

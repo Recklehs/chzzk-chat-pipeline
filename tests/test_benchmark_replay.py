@@ -56,7 +56,7 @@ def write_replay_input(path):
 
 
 def test_replay_websocket_replays_messages_then_closes():
-    module = importlib.import_module("collector.benchmark_replay")
+    module = importlib.import_module("benchmarks.replay")
     websocket = module.ReplayWebSocket(['{"cmd": 1}', '{"cmd": 2}'])
 
     assert asyncio.run(websocket.recv()) == '{"cmd": 1}'
@@ -71,7 +71,7 @@ def test_replay_websocket_replays_messages_then_closes():
 
 
 def test_file_replay_websocket_loops_input_until_stopped(tmp_path):
-    module = importlib.import_module("collector.benchmark_replay")
+    module = importlib.import_module("benchmarks.replay")
     message_path = tmp_path / "messages.ndjson"
     message_path.write_text('{"cmd":1}\n{"cmd":2}\n', encoding="utf-8")
     websocket = module.FileReplayWebSocket(message_path, loop_input=True)
@@ -84,7 +84,7 @@ def test_file_replay_websocket_loops_input_until_stopped(tmp_path):
 
 
 def test_split_replay_input_by_channel_writes_compact_message_files(tmp_path):
-    module = importlib.import_module("collector.benchmark_replay")
+    module = importlib.import_module("benchmarks.replay")
     input_path = tmp_path / "fanout.ndjson"
     input_path.write_text(
         "\n".join(
@@ -120,7 +120,7 @@ def test_split_replay_input_by_channel_writes_compact_message_files(tmp_path):
 
 
 def test_run_replay_uses_receive_messages_and_writes_summary(tmp_path):
-    module = importlib.import_module("collector.benchmark_replay")
+    module = importlib.import_module("benchmarks.replay")
     input_path = tmp_path / "steady-chat.ndjson"
     output_path = tmp_path / "summary.json"
     write_replay_input(input_path)
@@ -153,7 +153,7 @@ def test_run_replay_uses_receive_messages_and_writes_summary(tmp_path):
 
 
 def test_run_replay_preserves_channel_id_per_replay_row(tmp_path):
-    module = importlib.import_module("collector.benchmark_replay")
+    module = importlib.import_module("benchmarks.replay")
     input_path = tmp_path / "fanout-idle.ndjson"
     output_path = tmp_path / "summary.json"
     rows = [
@@ -189,7 +189,7 @@ def test_run_replay_preserves_channel_id_per_replay_row(tmp_path):
 
 
 def test_run_replay_writes_metrics_snapshot_to_summary(tmp_path):
-    module = importlib.import_module("collector.benchmark_replay")
+    module = importlib.import_module("benchmarks.replay")
     input_path = tmp_path / "steady-chat.ndjson"
     output_path = tmp_path / "summary.json"
     write_replay_input(input_path)
@@ -211,7 +211,7 @@ def test_run_replay_writes_metrics_snapshot_to_summary(tmp_path):
 
 
 def test_async_main_passes_kafka_batching_settings_to_benchmark_publisher(monkeypatch, tmp_path):
-    module = importlib.import_module("collector.benchmark_replay")
+    module = importlib.import_module("benchmarks.replay")
     input_path = tmp_path / "steady-chat.ndjson"
     output_path = tmp_path / "summary.json"
     write_replay_input(input_path)
@@ -256,7 +256,7 @@ def test_async_main_passes_kafka_batching_settings_to_benchmark_publisher(monkey
 
 
 def test_async_main_passes_optional_kafka_settings_when_present(monkeypatch, tmp_path):
-    module = importlib.import_module("collector.benchmark_replay")
+    module = importlib.import_module("benchmarks.replay")
     input_path = tmp_path / "steady-chat.ndjson"
     output_path = tmp_path / "summary.json"
     write_replay_input(input_path)

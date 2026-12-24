@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 from urllib.request import urlopen
 
-from collector.benchmark_input import write_replay_input_from_delta
+from benchmarks.input import write_replay_input_from_delta
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]

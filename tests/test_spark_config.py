@@ -2,13 +2,13 @@ from pathlib import Path
 
 import pytest
 
-from spark.config import derive_storage_paths, load_job_config, parse_properties_file, resolve_properties_path
+from pipeline.config import derive_storage_paths, load_job_config, parse_properties_file, resolve_properties_path
 
 
 def test_local_profile_loads_without_cloud_configuration():
-    from spark.kafka_raw_to_bronze import load_runtime_settings
+    from pipeline.bronze.kafka_raw_to_bronze import load_runtime_settings
 
-    path = Path(__file__).resolve().parents[1] / "spark/conf/local.properties"
+    path = Path(__file__).resolve().parents[1] / "pipeline/conf/local.properties"
     settings = load_runtime_settings(["--properties-file", str(path)])
 
     assert settings.output_path == "data/output/local/frames/bronze"
