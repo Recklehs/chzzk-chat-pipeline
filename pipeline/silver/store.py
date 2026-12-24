@@ -199,6 +199,9 @@ def load_matches(spark, output_path, incoming):
     coordinate_schema = StructType(schemas()['quarantine'].fields[:4])
     coordinates = spark.createDataFrame(sorted({source_key(r) for r in incoming}), coordinate_schema)
     options = {'timeZone': 'UTC', 'ignoreNullFields': 'false', 'timestampFormat': "yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX"}
+    # A literal offset range lets Delta skip files by their min/max offsets; the join alone reads every file ever written.
+    low, high = min(r['offset'] for r in incoming), max(r['offset'] for r in incoming)
+    in_range = F.col('offset').between(low, high)
     sources = []
     for table in TABLES:
         df = spark.read.format('delta').load(f'{output_path}/{table}')
@@ -206,11 +209,12 @@ def load_matches(spark, output_path, incoming):
         sources.append(df.select(*SOURCE_KEY, F.lit(table).alias('_table'), business.alias('_key'),
                                  F.to_json(F.struct('*'), options).alias('_record')))
     stored = reduce(lambda a, b: a.unionByName(b), sources)
-    matched = stored.join(F.broadcast(coordinates), list(SOURCE_KEY), 'left_semi')
+    matched = stored.filter(in_range).join(F.broadcast(coordinates), list(SOURCE_KEY), 'left_semi')
     business = sorted({keys(r)[-1] for r in incoming if r['table'] in BUSINESS_KEYS})
     if business:
         candidates = spark.createDataFrame([(k,) for k in business], '_key string')
-        matched = matched.unionByName(stored.join(F.broadcast(candidates), '_key', 'left_semi'))
+        with_keys = reduce(lambda a, b: a.unionByName(b), [s for s, t in zip(sources, TABLES) if t in BUSINESS_KEYS])
+        matched = matched.unionByName(with_keys.join(F.broadcast(candidates), '_key', 'left_semi'))
     existing = read_records(matched.dropDuplicates(['_table', *SOURCE_KEY]))
     quarantined = spark.read.format('delta').load(f'{output_path}/quarantine')
     candidates = spark.createDataFrame([(k,) for k in sorted({k for r in incoming + existing for k in keys(r)})], '_key string')
@@ -241,22 +245,26 @@ def merge_quarantine_frame(spark, output_path, df):
      .whenMatchedUpdate(set=updates).whenNotMatchedInsertAll().execute())
 
 
+def append_rows(spark, output_path, table, added):
+    # reconcile() already dropped every stored key, and the writer lock keeps other writers out, so a MERGE would look the
+    # same keys up again. A retried batch finds the rows it wrote before as stored rows.
+    spark.createDataFrame(added, schemas()[table]).write.format('delta').mode('append').save(f'{output_path}/{table}')
+
+
 def apply_changes(spark, output_path, changes):
     from delta.tables import DeltaTable
     schema = schemas()
     # Commit the durable block before removing accepted rows. A retry completes the removal.
     merge_quarantine(spark, output_path, changes['quarantine'])
     for table in TABLES:
-        target = DeltaTable.forPath(spark, f'{output_path}/{table}')
         removed = [r for r in changes['deletes'] if r['table'] == table]
         if removed:
             df = spark.createDataFrame(removed, schema[table])
-            target.alias('t').merge(df.alias('s'), match_expression(SOURCE_KEY)).whenMatchedDelete().execute()
+            (DeltaTable.forPath(spark, f'{output_path}/{table}').alias('t')
+             .merge(df.alias('s'), match_expression(SOURCE_KEY)).whenMatchedDelete().execute())
         added = [r for r in changes['inserts'] if r['table'] == table]
         if added:
-            df = spark.createDataFrame(added, schema[table])
-            (target.alias('t').merge(df.alias('s'), match_expression(BUSINESS_KEYS.get(table, SOURCE_KEY)))
-             .whenNotMatchedInsertAll().execute())
+            append_rows(spark, output_path, table, added)
 
 
 def validate_bronze_source(batch, bronze_path=None):

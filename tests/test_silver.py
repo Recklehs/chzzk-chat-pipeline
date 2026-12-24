@@ -196,3 +196,9 @@ def test_runtime_paths_and_lock_prevent_mixed_or_concurrent_writers(tmp_path):
     props.write_text(props.read_text()+f'app.silver.path={base}/bronze\n')
     with pytest.raises(ValueError,match='overlap'):
         load_settings(['--properties-file',str(props)])
+
+
+@pytest.mark.parametrize('constant', ['NaN', 'Infinity', '-Infinity'])
+def test_json_constants_python_alone_accepts_are_invalid_json(constant):
+    payload = frame()['payload_json'].replace('"hello"', constant)
+    assert parse(frame(payload_json=payload))[0]['error_codes'] == ['INVALID_JSON']

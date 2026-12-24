@@ -27,10 +27,19 @@ def text(value):
     return value if isinstance(value, str) and value.strip() else None
 
 
+def reject_constant(name):
+    raise ValueError(f'{name} is not JSON')
+
+
+def load_json(text):
+    """json.loads without its NaN and Infinity extension, which Spark's VARIANT rejects too."""
+    return json.loads(text, parse_constant=reject_constant)
+
+
 def object_value(value):
     if isinstance(value, str):
         try:
-            value = json.loads(value)
+            value = load_json(value)
         except (ValueError, RecursionError):
             return None, True
     return (value, False) if isinstance(value, dict) else (None, value is not None)
@@ -62,7 +71,7 @@ def parse_frame(frame, processed_at):
     base = {k: frame.get(k) for k in ('topic', 'partition', 'offset', 'channel_id')}
     base.update(body_index=-1, source_cmd=None)
     try:
-        payload = json.loads(frame['payload_json'])
+        payload = load_json(frame['payload_json'])
     except (KeyError, TypeError, ValueError, RecursionError):
         return [quarantine(base, ['INVALID_JSON'], ['payload_json'], processed_at)]
     if not isinstance(payload, dict):

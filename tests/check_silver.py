@@ -66,33 +66,61 @@ def main():
             except ValueError as exc:assert "('synthetic', 1, 5)" in str(exc), exc
             else:raise AssertionError('reused offset in partition 1 was accepted')
             print('Bronze source integrity guard passed before any Silver writes.',flush=True)
-            output=root+'/silver'
-            first=df([frame([message(),None,message()],offset=0),
-                      frame([donation(msg_unused='ignored')],cmd=93102,offset=1),
-                      frame([message(11,extras={'month':8})],cmd=93102,offset=2),
-                      frame([message(30,profile='{}')],cmd=93102,offset=3),
-                      frame([message(12,extras={'giftType':'SUBSCRIPTION_GIFT_RECEIVER','giftId':'gift','receiverUserIdHash':'recipient'})],cmd=93102,offset=4)])
-            silver_native.write_batch(first,0,output)
-            silver_native.write_batch(first,0,output)
-            def rows(table):return spark.read.format('delta').load(output+'/'+table).collect()
-            assert len(rows('chat_messages'))==2
-            assert len(rows('donations'))==len(rows('subscription_gifts'))==len(rows('subscription_notifications'))==len(rows('unclassified_events'))==1
-            assert len(rows('quarantine'))==1
-            conflicting=df([frame([donation(2000)],cmd=93102,offset=5)])
-            original=silver_native.merge_quarantine_frame
-            def write_then_crash(*args,**kwargs):
-                original(*args,**kwargs)
-                raise RuntimeError('synthetic interruption after quarantine commit')
-            with patch.object(silver_native,'merge_quarantine_frame',side_effect=write_then_crash):
-                try:silver_native.write_batch(conflicting,1,output)
-                except RuntimeError as exc:assert 'synthetic interruption' in str(exc)
+            for name,implementation,crash_point in (('native',silver_native,'merge_quarantine_frame'),('store',silver_store,'merge_quarantine')):
+                output=f'{root}/{name}'
+                first=df([frame([message(),None,message()],offset=0),
+                          frame([donation(msg_unused='ignored')],cmd=93102,offset=1),
+                          frame([message(11,extras={'month':8})],cmd=93102,offset=2),
+                          frame([message(30,profile='{}')],cmd=93102,offset=3),
+                          frame([message(12,extras={'giftType':'SUBSCRIPTION_GIFT_RECEIVER','giftId':'gift','receiverUserIdHash':'recipient'})],cmd=93102,offset=4)])
+                implementation.write_batch(first,0,output)
+                implementation.write_batch(first,0,output)
+                def rows(table):return spark.read.format('delta').load(output+'/'+table).collect()
+                assert len(rows('chat_messages'))==2
+                assert len(rows('donations'))==len(rows('subscription_gifts'))==len(rows('subscription_notifications'))==len(rows('unclassified_events'))==1
+                assert len(rows('quarantine'))==1
+                conflicting=df([frame([donation(2000)],cmd=93102,offset=5)])
+                original=getattr(implementation,crash_point)
+                def write_then_crash(*args,**kwargs):
+                    original(*args,**kwargs)
+                    raise RuntimeError('synthetic interruption after quarantine commit')
+                with patch.object(implementation,crash_point,side_effect=write_then_crash):
+                    try:implementation.write_batch(conflicting,1,output)
+                    except RuntimeError as exc:assert 'synthetic interruption' in str(exc)
+                    else:raise AssertionError('failure not injected')
+                assert len(rows('donations'))==1
+                implementation.write_batch(conflicting,1,output)
+                assert not rows('donations')
+                assert len(rows('quarantine'))==3
+                implementation.write_batch(df([frame([donation()],cmd=93102,offset=6)]),2,output)
+                assert not rows('donations') and len(rows('quarantine'))==4
+            # A crash between two table appends: the retry must add only the rows the first attempt did not write.
+            partial=root+'/partial'
+            mixed=df([frame([message()],offset=0),frame([donation()],cmd=93102,offset=1)])
+            real_append=silver_store.append_rows
+            def crash_on_donations(spark,output_path,table,added):
+                if table=='donations':raise RuntimeError('synthetic interruption between tables')
+                real_append(spark,output_path,table,added)
+            with patch.object(silver_store,'append_rows',side_effect=crash_on_donations):
+                try:silver_store.write_batch(mixed,0,partial)
+                except RuntimeError as exc:assert 'between tables' in str(exc)
                 else:raise AssertionError('failure not injected')
-            assert len(rows('donations'))==1
-            silver_native.write_batch(conflicting,1,output)
-            assert not rows('donations')
-            assert len(rows('quarantine'))==3
-            silver_native.write_batch(df([frame([donation()],cmd=93102,offset=6)]),2,output)
-            assert not rows('donations') and len(rows('quarantine'))==4
+            silver_store.write_batch(mixed,0,partial)
+            assert [spark.read.format('delta').load(f'{partial}/{t}').count() for t in ('chat_messages','donations')]==[1,1]
+            # The batch writer: small batches in Python, large ones and text Python cannot store in Spark.
+            from pipeline.silver import bronze_to_silver
+            surrogate=df([frame([message(msg='x')],offset=0,payload_json=frame([message(msg='x')])['payload_json'].replace('"x"','"\\ud800"'))])
+            source=root+'/routing-bronze'
+            for limit,batch,expected in ((2,df([frame(offset=0),frame(offset=1)]),['store']),(1,df([frame(offset=0),frame(offset=1)]),['native']),(2,surrogate,['store','native'])):
+                called=[]
+                def spy(name,real):return lambda *args,**kwargs:(called.append(name),real(*args,**kwargs))[1]
+                with (patch.object(bronze_to_silver,'SMALL_BATCH_FRAMES',limit),
+                      patch.object(silver_store,'write_batch',side_effect=spy('store',silver_store.write_batch)),
+                      patch.object(silver_native,'write_batch',side_effect=spy('native',silver_native.write_batch))):
+                    batch.write.format('delta').mode('overwrite').save(source)
+                    bronze_to_silver.write_batch(batch,0,f'{root}/routing-{limit}-{len(expected)}',source)
+                assert called==expected,called
+            assert spark.read.format('delta').load(f'{root}/routing-2-2/chat_messages').count()==1
             print('Delta replay and quarantine-first crash recovery passed.',flush=True)
             from pipeline.silver.bronze_to_silver import create_query, load_settings, writer_lock
             from pyspark.sql import functions as F

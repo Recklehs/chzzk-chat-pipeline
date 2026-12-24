@@ -14,7 +14,10 @@ if str(ROOT) not in sys.path:
 from pipeline.config import parse_properties_file
 from pipeline.bronze.kafka_raw_to_bronze import RuntimeSettings, create_spark_session, load_runtime_settings
 from pipeline.silver.parser import PARSER_VERSION
-from pipeline.silver.native import write_batch
+from pipeline.silver import native, store
+
+# At or below this many frames the reference implementation writes the batch. A normal 10-second batch has about 45.
+SMALL_BATCH_FRAMES = 2000
 
 
 @dataclass(frozen=True)
@@ -81,6 +84,23 @@ def writer_lock(settings):
             yield
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def write_batch(batch, batch_id, output_path, bronze_path):
+    """Small batches in Python, backlogs in Spark expressions; tests/check_silver_native.py keeps the two identical.
+
+    native.py pays seconds of planning and code generation per batch whatever its size, and store.py collects the
+    batch to the driver, so each is used where its cost does not matter.
+    """
+    if len(batch.select('offset').take(SMALL_BATCH_FRAMES + 1)) > SMALL_BATCH_FRAMES:
+        return native.write_batch(batch, batch_id, output_path, bronze_path)
+    try:
+        return store.write_batch(batch, batch_id, output_path, bronze_path)
+    except UnicodeEncodeError as exc:
+        # An unpaired surrogate (\\ud800) passes json.loads but cannot be stored; VARIANT replaces it. Silver writes are
+        # idempotent, so running the whole batch again is safe.
+        print(f'[spark-silver] batch {batch_id}: {exc!r}, retrying with Spark expressions', flush=True)
+        return native.write_batch(batch, batch_id, output_path, bronze_path)
 
 
 def create_query(spark, settings):
