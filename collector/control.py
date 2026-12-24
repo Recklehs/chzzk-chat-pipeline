@@ -34,6 +34,9 @@ class AppSettings:
     kafka_producer_linger_ms: int = 0
     kafka_producer_max_batch_size: int = 16384
     kafka_producer_compression_type: str | None = None
+    kafka_producer_enable_idempotence: bool = False
+    kafka_producer_request_timeout_ms: int | None = None
+    kafka_buffer_max_bytes: int = 0
     collector_instance_id: str = "collector"
     pubsub_project_id: str | None = None
     pubsub_raw_topic: str | None = None
