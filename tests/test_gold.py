@@ -293,3 +293,18 @@ def test_refresh_falls_back_to_a_full_run_when_it_cannot_tell_what_changed(gold)
     DeltaTable(f'{gold.silver}/donations').vacuum(retention_hours=0, enforce_retention_duration=False, dry_run=False)
     assert refresh(gold.con, gold.silver, gold.path, gold.db, now=NOW_LIVE)['mode'] == 'full'
     assert gold.matches_full()
+
+
+def test_compaction_leaves_fewer_files_and_the_same_rows(gold):
+    from deltalake import DeltaTable
+    from pipeline.gold.silver_to_gold import compact, refresh
+    for minute in range(6):
+        silver(gold.silver, chats=[(minute * 60 + 30, 'u6', 'NORMAL')])
+        refresh(gold.con, gold.silver, gold.path, gold.db, now=NOW_LIVE)
+    files = lambda: len(DeltaTable(f'{gold.path}/channel_minute_activity').file_uris())
+    rows, before = snapshot(gold.con, gold.path), files()
+    compact(gold.path)
+    assert files() < before and snapshot(gold.con, gold.path) == rows
+    silver(gold.silver, chats=[(90, 'u7', 'NORMAL')])
+    refresh(gold.con, gold.silver, gold.path, gold.db, now=NOW_LIVE)
+    assert gold.matches_full(), 'a refresh after compaction'

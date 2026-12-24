@@ -32,6 +32,7 @@ KST = ZoneInfo('Asia/Seoul')
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 MINUTE_US = 60_000_000
 GAP_MINUTES = 10  # ponytail: fixed warning threshold, tune per channel if quiet streams get flagged
+COMPACT_EVERY = 360  # refreshes; about an hour at the default 10-second trigger
 SOURCES = ('chat_messages', 'donations', 'subscription_notifications', 'subscription_gifts')
 COUNTS = ('chat_count', 'blinded_chat_count', 'donation_count', 'anonymous_donation_count',
           'donation_amount_currency', 'other_pay_type_donation_count',
@@ -374,6 +375,13 @@ def refresh(con, silver_path, gold_path, control_db, now=None):
     return manifest
 
 
+def compact(gold_path):
+    """Merge the small files that refreshes leave behind. Rows stay the same; VACUUM later deletes the old files."""
+    from deltalake import DeltaTable
+    for table in ('channel_minute_activity', 'broadcast_sessions'):
+        DeltaTable(f'{gold_path}/{table}').optimize.compact()
+
+
 @contextmanager
 def gold_lock(settings):
     import fcntl
@@ -404,9 +412,13 @@ def main(argv=None):
             print('GOLD_READY', flush=True)
             interval = seconds(settings.processing_time)
             # One loop covers both new Silver rows and ongoing or just-ended sessions that receive none.
+            refreshes = 0
             while not stop.is_set():
                 started = time.monotonic()
                 print('[gold] ' + json.dumps(refresh(con, *args)), flush=True)
+                refreshes += 1
+                if refreshes % COMPACT_EVERY == 0:
+                    compact(settings.gold_path)
                 stop.wait(max(0.0, interval - (time.monotonic() - started)))
         finally:
             for sig, handler in previous.items():
