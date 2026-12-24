@@ -7,14 +7,14 @@ from pathlib import Path
 import signal
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from spark.config import parse_properties_file
-from spark.kafka_raw_to_bronze import RuntimeSettings, create_spark_session, load_runtime_settings
-from spark.silver_parser import PARSER_VERSION
-from spark.silver_native import write_batch
+from pipeline.config import parse_properties_file
+from pipeline.bronze.kafka_raw_to_bronze import RuntimeSettings, create_spark_session, load_runtime_settings
+from pipeline.silver.parser import PARSER_VERSION
+from pipeline.silver.native import write_batch
 
 
 @dataclass(frozen=True)

@@ -5,7 +5,7 @@ param(
 )
 
 $propertiesFile = Join-Path $PSScriptRoot "conf\$Env.properties"
-$entrypoint = Join-Path $PSScriptRoot "kafka_raw_to_bronze.py"
+$entrypoint = Join-Path $PSScriptRoot "bronze\kafka_raw_to_bronze.py"
 
 if (-not (Test-Path $propertiesFile)) {
     throw "Spark properties file not found: $propertiesFile"

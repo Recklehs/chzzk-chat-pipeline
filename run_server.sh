@@ -88,8 +88,8 @@ PY
 
 if [[ "${APP_ENV_RESOLVED}" == "test" ]] && [[ "${EVENT_BUS_BACKEND}" == "pubsub" ]]; then
   echo "[INFO] test 프로필 Pub/Sub raw topic 확인"
-  python -m collector.bootstrap_pubsub_raw_topic
+  python -m collector.pubsub.bootstrap_pubsub_raw_topic
 fi
 
 echo "[INFO] 서버 시작: http://${HOST}:${PORT}"
-exec python -m uvicorn chzzk_collector_server:app --host "${HOST}" --port "${PORT}" "$@"
+exec python -m uvicorn collector.server:app --host "${HOST}" --port "${PORT}" "$@"

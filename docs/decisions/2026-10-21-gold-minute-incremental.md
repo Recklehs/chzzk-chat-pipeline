@@ -1,6 +1,6 @@
 # Gold 분 단위 증분 갱신 결정
 
-작성일: 2026-10-21. 상태: **채택, 구현 완료**(`spark/silver_to_gold.py`). 계산 엔진은 2026-11-08 [DuckDB 전환](2026-11-08-gold-duckdb.md)으로 Spark에서 DuckDB로 바뀌었다. 이슈 [#11](https://github.com/Recklehs/chzzk-chat-pipeline/issues/11). 이전 결정 [Gold 실시간 갱신 방식](2026-10-18-gold-live-refresh.md)의 "바뀐 회차만 처음부터 다시 계산"을 바꾼다. 데이터 계약은 [Gold 계약](../gold-data-contract.md)에 있다.
+작성일: 2026-10-21. 상태: **채택, 구현 완료**(`pipeline/gold/silver_to_gold.py`). 계산 엔진은 2026-11-08 [DuckDB 전환](2026-11-08-gold-duckdb.md)으로 Spark에서 DuckDB로 바뀌었다. 이슈 [#11](https://github.com/Recklehs/chzzk-chat-pipeline/issues/11). 이전 결정 [Gold 실시간 갱신 방식](2026-10-18-gold-live-refresh.md)의 "바뀐 회차만 처음부터 다시 계산"을 바꾼다. 데이터 계약은 [Gold 계약](../gold-data-contract.md)에 있다.
 
 ## 1. 문제
 

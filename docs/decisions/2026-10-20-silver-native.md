@@ -2,11 +2,11 @@
 
 - 날짜: 2026-10-20
 - 상태: 채택
-- 관련: [Silver 계약](../silver-data-contract.md), `spark/silver_native.py`, `tests/check_silver_native.py`
+- 관련: [Silver 계약](../silver-data-contract.md), `pipeline/silver/native.py`, `tests/check_silver_native.py`
 
 ## 결정
 
-Silver의 파싱, 중복 판정, 충돌 격리를 Spark 식으로 옮긴다. 스트림(`spark/bronze_to_silver.py`)은 `spark/silver_native.py`를 쓴다. 기존 Python 구현(`silver_parser.py`, `silver_store.py`)은 지우지 않고 **규칙의 기준 답안**으로 둔다. 두 구현이 같은 입력에서 같은 여섯 테이블을 내는지 `tests/check_silver_native.py`로 확인한다.
+Silver의 파싱, 중복 판정, 충돌 격리를 Spark 식으로 옮긴다. 스트림(`pipeline/silver/bronze_to_silver.py`)은 `pipeline/silver/native.py`를 쓴다. 기존 Python 구현(`parser.py`, `store.py`)은 지우지 않고 **규칙의 기준 답안**으로 둔다. 두 구현이 같은 입력에서 같은 여섯 테이블을 내는지 `tests/check_silver_native.py`로 확인한다.
 
 ## 배경
 

@@ -14,7 +14,7 @@ def test_benchmark_compose_defines_collector_bench_and_observability_services():
     assert "  benchmark-topic-init:" in compose_text
     assert "kafka-topics.sh" in compose_text
     assert "--if-not-exists" in compose_text
-    assert "python -m collector.benchmark_replay" in compose_text
+    assert "python -m benchmarks.replay" in compose_text
     assert "KAFKA_BOOTSTRAP_SERVERS=kafka:29092" in compose_text
     assert "BENCHMARK_INPUT=${BENCHMARK_INPUT:-/app/tests/fixtures/replay/steady-chat.ndjson}" in compose_text
     assert "BENCHMARK_WARMUP_SECONDS=${BENCHMARK_WARMUP_SECONDS:-0}" in compose_text

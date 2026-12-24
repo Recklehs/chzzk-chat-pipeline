@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from collector import watch_pubsub_raw_messages as watch_module
+from collector.pubsub import watch_pubsub_raw_messages as watch_module
 
 
 class FakeAlreadyExists(Exception):
@@ -115,5 +115,5 @@ def test_format_message_output_pretty_prints_json_payload():
 
 
 def test_watcher_alias_module_exists():
-    alias_path = ROOT / "collector" / "watcher_pubsub_raw_messages.py"
+    alias_path = ROOT / "collector" / "pubsub" / "watcher_pubsub_raw_messages.py"
     assert alias_path.is_file()

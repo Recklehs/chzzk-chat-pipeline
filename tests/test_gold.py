@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from spark.silver_to_gold import (EPOCH, changed_sessions, load_settings, micros, overlapping, read_sessions,
+from pipeline.gold.silver_to_gold import (EPOCH, changed_sessions, load_settings, micros, overlapping, read_sessions,
                                   replace_conditions, seconds, widen_ranges)
 
 NOW = datetime(2026, 9, 23, 5, 0, tzinfo=timezone.utc)
@@ -196,7 +196,7 @@ def update_sessions(db, sql):
 
 @pytest.fixture
 def gold(tmp_path):
-    from spark.silver_to_gold import connect
+    from pipeline.gold.silver_to_gold import connect
     db = control_db(tmp_path / 'control.db', FIRST_SESSIONS)
     silver(tmp_path / 'silver',
            chats=[(-40, 'u0', 'NORMAL'), (-10, 'u1', 'NORMAL'), (5, 'u1', 'CBOTBLIND'), (20, 'u2', 'NORMAL'),
@@ -205,7 +205,7 @@ def gold(tmp_path):
     con = connect()
     references = iter(range(100))
     def matches_full():
-        from spark.silver_to_gold import run
+        from pipeline.gold.silver_to_gold import run
         reference = tmp_path / f'reference-{next(references)}'
         run(con, str(tmp_path / 'silver'), str(reference), db, now=NOW_LIVE)
         return snapshot(con, tmp_path / 'gold') == snapshot(con, reference)
@@ -214,7 +214,7 @@ def gold(tmp_path):
 
 
 def test_full_run_applies_session_boundaries_metrics_and_data_status(gold):
-    from spark.silver_to_gold import run
+    from pipeline.gold.silver_to_gold import run
     manifest = run(gold.con, gold.silver, gold.path, gold.db, now=NOW_LIVE)
     assert set(manifest['silver_versions']) == {'chat_messages', 'donations', 'subscription_notifications', 'subscription_gifts'}
     minutes = {(r['channel_id'], r['minute_start'], r['session_id']): r
@@ -242,7 +242,7 @@ def test_full_run_applies_session_boundaries_metrics_and_data_status(gold):
 
 def test_refresh_rewrites_only_what_changed_and_matches_a_full_recompute(gold):
     from deltalake import DeltaTable
-    from spark.silver_to_gold import refresh
+    from pipeline.gold.silver_to_gold import refresh
     step = lambda: refresh(gold.con, gold.silver, gold.path, gold.db, now=NOW_LIVE)
     assert step()['mode'] == 'full'  # no Gold yet
     # Without new Silver files or Collector changes only the live session row is rewritten.
@@ -283,7 +283,7 @@ def test_refresh_rewrites_only_what_changed_and_matches_a_full_recompute(gold):
 
 def test_refresh_falls_back_to_a_full_run_when_it_cannot_tell_what_changed(gold):
     from deltalake import DeltaTable
-    from spark.silver_to_gold import refresh, run
+    from pipeline.gold.silver_to_gold import refresh, run
     run(gold.con, gold.silver, gold.path, gold.db, now=NOW_LIVE)
     # A full run that died midway removed the manifest first, so a half-old Gold is never refreshed in place.
     (Path(gold.path) / '_gold_manifest.json').unlink()

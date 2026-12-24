@@ -12,38 +12,36 @@
 
 전체 시스템 구성도와 모듈별 연결은 [아키텍처 문서](docs/architecture.md)를 참고하세요.
 
+폴더는 데이터가 흐르는 순서로 나뉩니다. `collector/`가 Kafka까지, `pipeline/`이 Kafka에서 Gold Delta까지, `dashboard/`가 Gold 조회를 맡습니다.
+
 ```text
 .
-├── collector/
-│   ├── app.py
-│   ├── config.py
-│   ├── control.py
-│   ├── publisher.py
-│   ├── runtime.py
-│   └── templates/
-├── spark/
-│   ├── config.py
-│   ├── job.py
-│   ├── delta_maintenance.py
-│   ├── kafka_raw_to_bronze.py
-│   ├── bronze_to_silver.py
-│   ├── silver_parser.py
-│   ├── silver_store.py
-│   ├── silver_native.py
-│   ├── silver_to_gold.py
-│   ├── submit.ps1
-│   └── conf/
-│       ├── local.properties
-│       ├── dev.properties
-│       └── prod.properties
-├── dashboard/
-│   ├── app.py
-│   └── templates/
-├── chzzk_collector_server.py
-├── run_collector.ps1
-├── run_server.sh
-├── .env.example
-└── tests/
+├── collector/                      # 1. 수집: 치지직 WebSocket → Kafka
+│   ├── server.py                   #    실행 진입점 (FastAPI :8000)
+│   ├── app.py, config.py, control.py, publisher.py, runtime.py, ...
+│   ├── pubsub/                     #    선택 사항인 Pub/Sub 토픽 생성·구독 도구
+│   ├── redis/                      #    대시보드 캐시
+│   └── templates/                  #    수집 현황 화면
+├── pipeline/                       # 2. 가공: Kafka → Bronze → Silver → Gold Delta
+│   ├── bronze/
+│   │   ├── kafka_raw_to_bronze.py  #    실행 진입점 (Spark)
+│   │   └── transform.py
+│   ├── silver/
+│   │   ├── bronze_to_silver.py     #    실행 진입점 (Spark)
+│   │   ├── native.py               #    스트림이 쓰는 Spark 식 구현
+│   │   └── parser.py, store.py     #    규칙의 기준 답안 (Python)
+│   ├── gold/
+│   │   └── silver_to_gold.py       #    실행 진입점 (DuckDB, JVM 불필요)
+│   ├── delta_maintenance.py        #    보존 기간·VACUUM, launchd 등록
+│   ├── config.py, conf/            #    세 단계가 같이 쓰는 설정
+│   └── submit.ps1
+├── dashboard/                      # 3. 조회: Gold 방송 분석 화면 (FastAPI :8001)
+├── benchmarks/                     # WebSocket → Kafka 성능 측정 코드
+├── kafka/                          # 로컬 Kafka와 벤치마크용 Docker Compose
+├── docs/                           # 아키텍처, 데이터 계약, 결정 기록
+├── tests/
+├── run_server.sh, run_collector.ps1  # Collector 실행 스크립트
+└── .env.example
 ```
 
 ## Collector 동작
@@ -71,7 +69,7 @@ Kafka 계약:
 
 ## Spark 동작
 
-- `spark/kafka_raw_to_bronze.py`는 Kafka 메시지 한 개를 Bronze Delta의 한 행으로 저장합니다. `bdy` 배열은 펼치지 않습니다.
+- `pipeline/bronze/kafka_raw_to_bronze.py`는 Kafka 메시지 한 개를 Bronze Delta의 한 행으로 저장합니다. `bdy` 배열은 펼치지 않습니다.
 - `payload_json`에 수신 프레임 전체를 보존하고, 조회용 `cmd`와 수집 메타데이터만 추출합니다. 채팅 여러 건이 담겨도 원본은 한 번만 저장합니다.
 - `94008` 같은 객체 본문, 미지원 cmd, 빈 본문도 보존합니다. Kafka에 들어온 JSON이 깨졌거나 cmd를 정수로 변환할 수 없으면 `cmd=null`로 원문을 저장하며, Bronze에서 DLQ로 분기하지 않습니다.
 - `10100`은 Collector에서 SQLite 연결 이력으로 처리하며, 과거 Kafka 데이터의 `10100`도 Bronze 적재에서 제외합니다.
@@ -110,7 +108,7 @@ Silver는 다음 여섯 Delta 테이블을 만듭니다. 분석용 네 테이블
 
 ## Spark 경로 규칙
 
-`spark/conf/*.properties` 에는 개별 Bronze/checkpoint 경로 대신 base URI 하나만 넣습니다.
+`pipeline/conf/*.properties` 에는 개별 Bronze/checkpoint 경로 대신 base URI 하나만 넣습니다.
 
 예:
 
@@ -136,7 +134,7 @@ Silver만 다른 경로를 쓰려면 `app.silver.path`, `app.silver.checkpoint.p
 
 ## Spark properties 파일
 
-Windows PowerShell 수동 실행은 `spark/conf/*.properties` 를 기준으로 합니다.
+Windows PowerShell 수동 실행은 `pipeline/conf/*.properties` 를 기준으로 합니다.
 
 필수 app 키:
 
@@ -250,8 +248,8 @@ docker compose -f kafka/compose.yaml exec -T kafka /opt/kafka/bin/kafka-topics.s
 
 ```bash
 source .venv/bin/activate
-.venv/bin/spark-submit --properties-file spark/conf/local.properties \
-  spark/kafka_raw_to_bronze.py --properties-file spark/conf/local.properties
+.venv/bin/spark-submit --properties-file pipeline/conf/local.properties \
+  pipeline/bronze/kafka_raw_to_bronze.py --properties-file pipeline/conf/local.properties
 ```
 
 `SPARK_BRONZE_READY` 출력 뒤 다음 단계로 진행합니다. 최초 실행은 Maven에서 Kafka/Delta JAR을 내려받습니다.
@@ -272,20 +270,20 @@ source .venv/bin/activate
 5. Bronze 테이블이 생성된 뒤 다른 터미널에서 Silver를 시작합니다. 활성화한 Python 가상환경과 JDK 17을 그대로 사용합니다.
 
 ```bash
-.venv/bin/spark-submit --properties-file spark/conf/local.properties \
-  spark/bronze_to_silver.py --properties-file spark/conf/local.properties
+.venv/bin/spark-submit --properties-file pipeline/conf/local.properties \
+  pipeline/silver/bronze_to_silver.py --properties-file pipeline/conf/local.properties
 ```
 
 `SPARK_SILVER_READY`는 스트림 시작을 뜻합니다. 각 배치 완료는 `[spark-silver]` JSON 로그의 `status: completed`로 확인합니다. 최초 실행은 기존 Bronze부터 적재하고 이후 새 데이터를 이어 처리합니다. 실행 시점까지의 데이터만 처리하고 종료하려면 끝에 `--available-now`를 붙입니다. 이후 같은 출력·체크포인트로 연속 실행할 수 있습니다.
 
 현재 Silver는 macOS/Linux의 로컬 파일시스템과 단일 writer를 지원합니다. 출력 경로의 파일 잠금으로 중복 실행을 막고, 파서 버전·입력·체크포인트를 `_silver_contract.json`에 고정합니다. 파서 계약을 바꿔 재구축할 때는 새 Silver 출력과 새 체크포인트를 함께 지정하세요. Bronze와 기존 출력은 보존합니다.
 
-파싱·중복 판정·충돌 격리는 `spark/silver_native.py`가 Spark 식으로 처리합니다. JSON은 VARIANT로 읽어 타입을 구분하고, 키 비교는 join과 groupBy로 executor가 나눠 처리하므로 driver에 행을 모으지 않습니다. 밀린 Bronze를 한 배치로 받아도 driver 메모리를 늘릴 필요가 없습니다. Python 구현(`silver_parser.py`, `silver_store.py`)은 규칙의 기준 답안으로 남아 있고, 아래 `check_silver_native.py`가 두 구현의 결과가 같은지 확인합니다. 바꾼 이유와 검증 결과는 [Silver Spark 네이티브 전환](docs/decisions/2026-10-20-silver-native.md)에 있습니다. 대시보드는 현재 Collector 현황만 보여줍니다.
+파싱·중복 판정·충돌 격리는 `pipeline/silver/native.py`가 Spark 식으로 처리합니다. JSON은 VARIANT로 읽어 타입을 구분하고, 키 비교는 join과 groupBy로 executor가 나눠 처리하므로 driver에 행을 모으지 않습니다. 밀린 Bronze를 한 배치로 받아도 driver 메모리를 늘릴 필요가 없습니다. Python 구현(`parser.py`, `store.py`)은 규칙의 기준 답안으로 남아 있고, 아래 `check_silver_native.py`가 두 구현의 결과가 같은지 확인합니다. 바꾼 이유와 검증 결과는 [Silver Spark 네이티브 전환](docs/decisions/2026-10-20-silver-native.md)에 있습니다. 대시보드는 현재 Collector 현황만 보여줍니다.
 
 6. Silver 테이블이 생성된 뒤 다른 터미널에서 Gold를 시작합니다. Gold는 Silver와 Collector의 방송 회차 기록(`data/control.db`)을 읽고, 트리거마다 새 이벤트가 들어온 분과 진행 중인 회차만 다시 계산해 두 테이블의 해당 행을 교체합니다. DuckDB로 계산하고 delta-rs로 쓰므로 `spark-submit`과 JDK가 필요 없습니다.
 
 ```bash
-.venv/bin/python spark/silver_to_gold.py --properties-file spark/conf/local.properties
+.venv/bin/python pipeline/gold/silver_to_gold.py --properties-file pipeline/conf/local.properties
 ```
 
 - `gold/channel_minute_activity`: 채널 × 1분 채팅·참여자·후원·구독 알림 집계
@@ -299,7 +297,7 @@ source .venv/bin/activate
 Gold가 `Sessions … overlap` 또는 `… ends before it starts` 오류로 멈추면, 메시지에 적힌 채널의 `monitoring_sessions` 행을 고칩니다. Collector가 같은 시계로 기록하므로 SQLite를 손으로 고쳤거나 시계가 뒤로 점프했을 때만 생깁니다. 겹친 회차의 `started_at`/`ended_at`을 실제 수집 구간에 맞추거나 잘못 만든 행을 지운 뒤, `--full`을 한 번 실행하고 Gold 갱신 루프를 다시 시작합니다. 회차 행을 손으로 지운 경우에도 `--full`이 Gold의 해당 행을 정리합니다.
 
 ```bash
-.venv/bin/python spark/silver_to_gold.py --properties-file spark/conf/local.properties --full
+.venv/bin/python pipeline/gold/silver_to_gold.py --properties-file pipeline/conf/local.properties --full
 ```
 
 배치 간격은 Bronze `spark.streaming.trigger.interval`(로컬 5초), Silver `app.silver.trigger.interval`(10초), Gold `app.gold.trigger.interval`(10초)입니다. 층별 키가 없으면 Bronze 값을 따릅니다. 간격을 정한 근거와 검토한 다른 방식은 [Gold 실시간 갱신 방식 결정](docs/decisions/2026-10-18-gold-live-refresh.md)에, 지표 정의와 방송 날짜·수집 공백 규칙은 [Gold 계약](docs/gold-data-contract.md)에 있습니다.
@@ -317,21 +315,21 @@ Gold가 `Sessions … overlap` 또는 `… ends before it starts` 오류로 멈�
 - 대시보드에는 인증이 없고 채널별 채팅·후원 통계를 그대로 보여줍니다. 위 명령은 `127.0.0.1`에만 열리므로, 다른 컴퓨터에서 보려고 `--host 0.0.0.0`으로 열 때는 앞단에 인증이 있는 프록시를 두세요.
 - 대시보드 의존성(`deltalake` 등)은 `requirements-dashboard.txt`에 있습니다. `requirements.txt`가 함께 설치하며, Collector Docker 이미지에는 들어가지 않습니다.
 
-8. Delta 옛 파일 정리를 예약합니다. Delta는 행을 다시 쓸 때 교체된 파일을 바로 지우지 않으므로, `VACUUM`을 따로 돌려야 디스크가 줄어듭니다. `spark/delta_maintenance.py`는 properties의 경로로 프레임 Bronze·Silver·Gold 테이블을 찾아 보존 기간을 맞추고 `VACUUM`합니다.
+8. Delta 옛 파일 정리를 예약합니다. Delta는 행을 다시 쓸 때 교체된 파일을 바로 지우지 않으므로, `VACUUM`을 따로 돌려야 디스크가 줄어듭니다. `pipeline/delta_maintenance.py`는 properties의 경로로 프레임 Bronze·Silver·Gold 테이블을 찾아 보존 기간을 맞추고 `VACUUM`합니다.
 
 ```bash
 export JAVA_HOME="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home"
-.venv/bin/python spark/delta_maintenance.py run --dry-run   # 보존 기간은 실제로 맞추고, 테이블별 지울 파일 수만 출력
-.venv/bin/python spark/delta_maintenance.py install-launchd   # 매일 03:00 실행 등록
+.venv/bin/python pipeline/delta_maintenance.py run --dry-run   # 보존 기간은 실제로 맞추고, 테이블별 지울 파일 수만 출력
+.venv/bin/python pipeline/delta_maintenance.py install-launchd   # 매일 03:00 실행 등록
 launchctl print gui/$(id -u)/com.chzzk.delta-vacuum | head     # 등록 확인
 launchctl kickstart gui/$(id -u)/com.chzzk.delta-vacuum         # 예약과 같은 방식으로 지금 한 번 실행
 ```
 
 - 예약은 `~/Library/LaunchAgents/com.chzzk.delta-vacuum.plist` launchd 에이전트입니다. cron과 달리 맥이 잠든 사이 지나간 03:00 실행을 깨어난 뒤 한 번 돌립니다. cron은 놓친 실행을 그냥 건너뛰어서 노트북에서는 정리가 빠졌습니다. 예전에 `install-cron`으로 등록했다면 같은 시각에 두 번 돌지 않게 옛 줄을 지우세요: `crontab -l | grep -v chzzk-delta-vacuum | crontab -`.
-- launchd는 셸의 `JAVA_HOME`을 물려받지 않으므로 `install-launchd`가 등록할 때 찾은 JDK를 `SPARK_JAVA_HOME`으로 plist에 넣습니다. JDK를 바꾸면 다시 등록하세요. 등록 내용은 `print-launchd`로 미리 볼 수 있습니다.
+- launchd는 셸의 `JAVA_HOME`을 물려받지 않으므로 `install-launchd`가 등록할 때 찾은 JDK를 `SPARK_JAVA_HOME`으로 plist에 넣습니다. JDK를 바꾸면 다시 등록하세요. plist에는 스크립트의 절대 경로도 들어가므로, 정리 스크립트가 `spark/`에 있던 때 등록했다면 `install-launchd`를 다시 실행해야 합니다. 등록 내용은 `print-launchd`로 미리 볼 수 있습니다.
 
 - 보존 기간: Bronze·Silver는 지운 파일 7일·로그 30일, Gold는 둘 다 1일입니다. Gold는 10초마다 행을 다시 쓰고 `--full`로 다시 만들 수 있어 길게 보존할 이유가 없습니다. Silver 스트림 체크포인트와 Gold 매니페스트가 각각 Bronze·Silver 버전을 가리키므로, 스트림을 7일 넘게 멈출 계획이 아니라면 Bronze·Silver 보존 기간을 줄이지 마세요. Gold는 그보다 오래 멈추면 다음 시작 때 전체 계산으로 돌아갑니다.
-- 기본 설정 파일은 `spark/conf/local.properties`이고 `--properties-file`로 바꿀 수 있습니다(`delta_maintenance.py --properties-file <파일> install-launchd`처럼 명령 앞에 둡니다). `install-launchd`에 지정하면 그 절대 경로가 plist에 고정됩니다. 상대 경로를 쓰므로 저장소 루트에서 실행합니다(launchd 에이전트도 루트에서 실행합니다). 실행 로그는 `data/logs/delta_maintenance.log`이고, 테이블마다 `<경로>: vacuumed` 줄이 남습니다.
+- 기본 설정 파일은 `pipeline/conf/local.properties`이고 `--properties-file`로 바꿀 수 있습니다(`delta_maintenance.py --properties-file <파일> install-launchd`처럼 명령 앞에 둡니다). `install-launchd`에 지정하면 그 절대 경로가 plist에 고정됩니다. 상대 경로를 쓰므로 저장소 루트에서 실행합니다(launchd 에이전트도 루트에서 실행합니다). 실행 로그는 `data/logs/delta_maintenance.log`이고, 테이블마다 `<경로>: vacuumed` 줄이 남습니다.
 - 보존 기간 속성은 값이 다를 때만 바꿉니다. 속성 변경은 메타데이터 커밋이라 그 순간 실행 중인 스트림의 쓰기와 충돌할 수 있으므로, 처음 한 번은 스트림을 멈춘 상태에서 실행하는 편이 안전합니다.
 - 다른 테이블만 정리하려면 `run --table-path <경로>`를 반복해 지정합니다. 이때는 `--deleted-file-retention`, `--log-retention` 값이 적용됩니다.
 
@@ -383,13 +381,13 @@ curl -X DELETE "http://127.0.0.1:8000/channels?channel_id=채널ID"
 raw 메시지를 emulator에서 계속 보고 싶다면 별도 터미널에서 아래 watcher를 실행합니다.
 
 ```bash
-./.venv/bin/python -m collector.watch_pubsub_raw_messages
+./.venv/bin/python -m collector.pubsub.watch_pubsub_raw_messages
 ```
 
 또는 아래 alias 이름으로 실행해도 됩니다.
 
 ```bash
-./.venv/bin/python -m collector.watcher_pubsub_raw_messages
+./.venv/bin/python -m collector.pubsub.watcher_pubsub_raw_messages
 ```
 
 watcher는 루트 `.env`의 `APP_ENV`를 읽고 `.env.test` 또는 `.env.prod`를 자동 적용한 뒤, 그 설정의 `PUBSUB_RAW_TOPIC` 기준 `<topic>-debug` subscription을 생성해서 계속 출력합니다.
@@ -482,23 +480,23 @@ Kafka를 쓰면 `docker compose -f kafka/compose.yaml up -d` 로 브로커를 �
 
 ### 2. Spark 수동 실행
 
-저장소 루트에서 실행하면 `spark/conf/local.properties` 의 로컬 디렉터리에 적재합니다. GCS 설정은 필요하지 않습니다.
+저장소 루트에서 실행하면 `pipeline/conf/local.properties` 의 로컬 디렉터리에 적재합니다. GCS 설정은 필요하지 않습니다.
 
 ```powershell
-.\spark\submit.ps1 -Env local
+.\pipeline\submit.ps1 -Env local
 ```
 
 기존 GCS용 dev/prod 프로필은 선택 사항이며 별도 경로와 인증 설정이 필요합니다:
 
 ```powershell
-.\spark\submit.ps1 -Env dev
-.\spark\submit.ps1 -Env prod
+.\pipeline\submit.ps1 -Env dev
+.\pipeline\submit.ps1 -Env prod
 ```
 
 직접 `spark-submit` 을 쓰고 싶다면:
 
 ```powershell
-spark-submit --properties-file .\spark\conf\local.properties .\spark\kafka_raw_to_bronze.py --properties-file .\spark\conf\local.properties
+spark-submit --properties-file .\pipeline\conf\local.properties .\pipeline\bronze\kafka_raw_to_bronze.py --properties-file .\pipeline\conf\local.properties
 ```
 
 GCS용 프로필을 명시적으로 사용할 때만 ADC를 준비합니다. 기본 로컬 경로에는 해당하지 않습니다.

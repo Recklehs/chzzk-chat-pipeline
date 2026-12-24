@@ -24,11 +24,11 @@ GCS_FILESYSTEM_IMPL = "com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystem"
 GCS_ABSTRACT_FILESYSTEM_IMPL = "com.google.cloud.hadoop.fs.gcs.GoogleHadoopFS"
 GCS_AUTH_TYPE_APPLICATION_DEFAULT = "APPLICATION_DEFAULT"
 
-ROOT_DIR = Path(__file__).resolve().parents[1]
+ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from spark.config import derive_dead_letter_path, derive_storage_paths, load_job_config, resolve_properties_path
+from pipeline.config import derive_dead_letter_path, derive_storage_paths, load_job_config, resolve_properties_path
 
 
 @dataclass(frozen=True)
@@ -181,7 +181,7 @@ def create_stage_df(spark, settings: RuntimeSettings):
 
 
 def create_streaming_query(spark, settings: RuntimeSettings):
-    from spark.job import transform_raw_messages
+    from pipeline.bronze.transform import transform_raw_messages
 
     frames = transform_raw_messages(create_stage_df(spark, settings))
     return (

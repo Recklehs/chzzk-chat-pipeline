@@ -1,13 +1,13 @@
 """Silver as Spark expressions: parse, reconcile and write a Bronze micro-batch without collecting rows to the driver.
 
-The rules are the ones in silver_parser.parse_frame and silver_store.reconcile, which stay as the executable
+The rules are the ones in parser.parse_frame and store.reconcile, which stay as the executable
 reference: tests/check_silver_native.py runs both on the same input and requires identical tables. JSON values are
 read as VARIANT so a number, a numeric string, a boolean and a decimal stay distinguishable, as they are in Python.
 """
 from functools import reduce
 
-from spark.silver_parser import PARSER_VERSION, SOURCE_KEY, TABLES
-from spark.silver_store import (BUSINESS_KEYS, CRITICAL, initialize_tables, match_expression, merge_quarantine_frame,
+from pipeline.silver.parser import PARSER_VERSION, SOURCE_KEY, TABLES
+from pipeline.silver.store import (BUSINESS_KEYS, CRITICAL, initialize_tables, match_expression, merge_quarantine_frame,
                                 schemas, validate_bronze_source)
 
 # Python's datetime range and str.isspace(), so validity matches the reference exactly.
@@ -61,7 +61,7 @@ def is_blank(text):
 
 
 def integer(value, bits=64):
-    """silver_parser.integer: a JSON integer, or a string of ASCII digits, inside the signed range."""
+    """parser.integer: a JSON integer, or a string of ASCII digits, inside the signed range."""
     F = _F()
     text = string_of(value)
     target = 'int' if bits == 32 else 'bigint'
@@ -86,7 +86,7 @@ def integer_column(df, name):
 
 
 def object_value(value):
-    """silver_parser.object_value: (object or NULL, invalid flag); a string holding JSON is parsed first."""
+    """parser.object_value: (object or NULL, invalid flag); a string holding JSON is parsed first."""
     F = _F()
     parsed = F.when(is_string(value), F.try_parse_json(string_of(value))).otherwise(value)
     valid = is_object(parsed)
@@ -344,7 +344,7 @@ def parse_quarantine(parsed, now):
         F.array().cast(schemas()['quarantine']['related_sources'].dataType).alias('related_sources'))
 
 
-# --- Reconciliation: silver_store.reconcile on DataFrames. ---
+# --- Reconciliation: store.reconcile on DataFrames. ---
 
 def source_token():
     """encode(['source', *source_key]) exactly: JSON text that also appears in quarantine.conflict_keys."""

@@ -23,7 +23,7 @@ $runtime = $runtimeJson | ConvertFrom-Json
 
 if ($runtime.app_env -eq "test" -and $runtime.event_bus_backend -eq "pubsub") {
     Write-Host "[INFO] test 프로필 Pub/Sub raw topic 확인"
-    & $venvPython -m collector.bootstrap_pubsub_raw_topic
+    & $venvPython -m collector.pubsub.bootstrap_pubsub_raw_topic
     if ($LASTEXITCODE -ne 0) {
         exit $LASTEXITCODE
     }
@@ -33,7 +33,7 @@ $resolvedHost = if ($PSBoundParameters.ContainsKey("HostAddress")) { $HostAddres
 $resolvedPort = if ($PSBoundParameters.ContainsKey("Port")) { $Port } else { [int]$runtime.port }
 
 Write-Host "[INFO] 서버 시작: http://$resolvedHost`:$resolvedPort"
-& $venvPython -m uvicorn chzzk_collector_server:app --host $resolvedHost --port $resolvedPort @UvicornArgs
+& $venvPython -m uvicorn collector.server:app --host $resolvedHost --port $resolvedPort @UvicornArgs
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }

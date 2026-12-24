@@ -65,7 +65,7 @@ flowchart TB
 ```mermaid
 flowchart TB
     ENV[".env + .env.test / .env.prod"] --> CFG["env_profiles.py + config.py<br/>프로필 · 연결값 · AppSettings"]
-    CFG --> ENTRY["chzzk_collector_server.py<br/>객체 생성 · 앱 조립"]
+    CFG --> ENTRY["collector/server.py<br/>객체 생성 · 앱 조립"]
     ENTRY --> APP["collector/app.py<br/>FastAPI · 수명주기"]
     VIEW["templates/<br/>운영 대시보드"] <-->|"HTML / HTTP API"| APP
 
@@ -93,7 +93,7 @@ flowchart TB
 
 | 모듈 | 책임 | 주요 경계 |
 |---|---|---|
-| [chzzk_collector_server.py](../chzzk_collector_server.py) | 기본 실행 진입점, 객체 조립 | `run_server.sh` → Uvicorn → `app` |
+| [collector/server.py](../collector/server.py) | 기본 실행 진입점, 객체 조립 | `run_server.sh` → Uvicorn → `app` |
 | [collector/app.py](../collector/app.py) | HTTP API, 템플릿, 시작·종료 | 채널 명령을 Coordinator/Store에 전달 |
 | [collector/env_profiles.py](../collector/env_profiles.py), [config.py](../collector/config.py) | 프로필 선택, 설정 로딩 | `.env`와 선택 프로필 → `AppSettings` |
 | [collector/control.py](../collector/control.py) | 채널 저장, 방송 조회, 작업 조율, 통계 | SQLite·CHZZK API·수집 작업 관리 |
@@ -108,18 +108,18 @@ flowchart TB
 
 Kafka에는 WebSocket 프레임 한 개를 메시지 한 개로 보낸다. 프레임 안에 채팅 여러 건이 있으면 통계 건수는 Kafka 메시지 수보다 많을 수 있지만 Bronze는 프레임당 한 행이다. `10100`은 SQLite 연결 이력으로 처리하고 발행하지 않는다. `CmdCounter`는 메모리 상태이므로 Collector 재시작 시 초기화된다.
 
-## 3. Spark 모듈과 데이터 처리
+## 3. 가공 모듈(pipeline)과 데이터 처리
 
 ```mermaid
 flowchart TB
-    PROP["spark/conf/local.properties"] --> CFG["spark/config.py<br/>설정 검증 · 저장 경로 파생"]
+    PROP["pipeline/conf/local.properties"] --> CFG["pipeline/config.py<br/>설정 검증 · 저장 경로 파생"]
     CFG --> SETTINGS["RuntimeSettings"]
 
-    subgraph JOB["spark/kafka_raw_to_bronze.py"]
+    subgraph JOB["pipeline/bronze/kafka_raw_to_bronze.py"]
         SESSION["create_spark_session<br/>Spark + Delta + Kafka 커넥터"]
         SOURCE["create_stage_df<br/>Kafka readStream<br/>key · value · topic · partition · offset"]
         QUERY["create_streaming_query<br/>Delta writeStream · 로컬 5초"]
-        FRAMES["spark/job.py · transform_raw_messages<br/>원문 보존 · cmd 및 수집 메타데이터 추출"]
+        FRAMES["pipeline/bronze/transform.py · transform_raw_messages<br/>원문 보존 · cmd 및 수집 메타데이터 추출"]
     end
 
     SETTINGS --> SESSION
@@ -131,21 +131,21 @@ flowchart TB
     QUERY <--> CP[("Checkpoint<br/>오프셋 · 배치 진행 정보")]
 ```
 
-- [spark/kafka_raw_to_bronze.py](../spark/kafka_raw_to_bronze.py)가 기본 실행 진입점이다.
-- [spark/config.py](../spark/config.py)는 `app.bucket.uri=data/output/local/frames`에서 새 `bronze`, `checkpoint` 경로를 만든다. 기존 `data/output/local`의 채팅 테이블과 체크포인트는 보존한다.
+- [pipeline/bronze/kafka_raw_to_bronze.py](../pipeline/bronze/kafka_raw_to_bronze.py)가 기본 실행 진입점이다.
+- [pipeline/config.py](../pipeline/config.py)는 `app.bucket.uri=data/output/local/frames`에서 새 `bronze`, `checkpoint` 경로를 만든다. 기존 `data/output/local`의 채팅 테이블과 체크포인트는 보존한다.
 - Kafka 메시지 한 개가 Bronze 한 행이다. `payload_json`은 원문을 그대로 보존하며 `bdy`가 배열·객체·빈 값이어도 저장한다. cmd 추출 실패 시 `cmd=null`로 남긴다. 새 Bronze 작업은 DLQ를 쓰지 않는다.
 - `10100` 연결 응답은 SQLite 전용이다. 과거 Kafka에 남은 연결 응답도 Bronze에서는 제외한다.
 - 최초 로컬 실행은 `earliest`로 Kafka에 남은 데이터를 읽는다. 이후에는 같은 새 체크포인트로 재시작하며, Delta의 직접 스트리밍 쓰기를 사용한다.
 - 메시지별 행 분리, 이벤트별 타입·필수값 검증은 별도 Silver 작업에서 수행한다. Collector에서 JSON 파싱에 실패한 프레임은 현재 Kafka 발행 전 제외되므로 이 Bronze 보존 범위에 포함되지 않는다.
 
-Silver의 실행 진입점은 [spark/bronze_to_silver.py](../spark/bronze_to_silver.py)다. 기존 설정과 Spark 세션을 재사용하며, 하나의 Bronze Delta 스트림과 `foreachBatch`로 여섯 출력 테이블을 갱신한다.
+Silver의 실행 진입점은 [pipeline/silver/bronze_to_silver.py](../pipeline/silver/bronze_to_silver.py)다. 기존 설정과 Spark 세션을 재사용하며, 하나의 Bronze Delta 스트림과 `foreachBatch`로 여섯 출력 테이블을 갱신한다.
 
 | 모듈 | 책임 |
 |---|---|
-| [spark/bronze_to_silver.py](../spark/bronze_to_silver.py) | 경로 검증, 로컬 writer 잠금, 파서 계약 고정, 연속/available-now 실행 |
-| [spark/silver_parser.py](../spark/silver_parser.py) | 원본 배열 인덱스 유지, 엄격한 필드 검증, 유형 분류, 익명·프로필 처리, UTC/KST 시간 변환 |
-| [spark/silver_store.py](../spark/silver_store.py) | 명시적 스키마, 원본·업무 키 비교, 충돌 격리와 기존 정상 행 제외, 멱등 MERGE |
-| [spark/silver_native.py](../spark/silver_native.py) | 위 두 모듈의 규칙을 Spark 식으로 실행. 스트림이 쓰는 구현이며, 두 Python 모듈은 동일성 검사의 기준 답안 |
+| [pipeline/silver/bronze_to_silver.py](../pipeline/silver/bronze_to_silver.py) | 경로 검증, 로컬 writer 잠금, 파서 계약 고정, 연속/available-now 실행 |
+| [pipeline/silver/parser.py](../pipeline/silver/parser.py) | 원본 배열 인덱스 유지, 엄격한 필드 검증, 유형 분류, 익명·프로필 처리, UTC/KST 시간 변환 |
+| [pipeline/silver/store.py](../pipeline/silver/store.py) | 명시적 스키마, 원본·업무 키 비교, 충돌 격리와 기존 정상 행 제외, 멱등 MERGE |
+| [pipeline/silver/native.py](../pipeline/silver/native.py) | 위 두 모듈의 규칙을 Spark 식으로 실행. 스트림이 쓰는 구현이며, 두 Python 모듈은 동일성 검사의 기준 답안 |
 
 출력은 `chat_messages`, `donations`, `subscription_gifts`, `subscription_notifications`, `unclassified_events`, `quarantine`이다. 분석용 네 테이블과 미분류 테이블은 공통 컬럼을 각 행에 가진다. 통합 부모 테이블이나 집계는 만들지 않는다. [데이터 계약](silver-data-contract.md)에 행의 의미·필수값·키·품질 처리 규칙을 명시한다.
 
@@ -158,13 +158,13 @@ Silver의 실행 진입점은 [spark/bronze_to_silver.py](../spark/bronze_to_sil
 | 구성 | 코드/설정 | 위치와 역할 |
 |---|---|---|
 | Kafka + UI | [kafka/compose.yaml](../kafka/compose.yaml) | 단일 브로커와 관리 UI, Kafka 로그 볼륨 |
-| 재생 벤치마크 | `collector/benchmark_input.py`, `benchmark_replay.py`, `benchmark_matrix.py` | 입력 생성 → 실제 수신·발행 코드 재생 → 반복 측정 |
+| 재생 벤치마크 | `benchmarks/input.py`, `replay.py`, `matrix.py` | 입력 생성 → 실제 수신·발행 코드 재생 → 반복 측정 |
 | 관측 도구 | [kafka/compose.benchmark.yaml](../kafka/compose.benchmark.yaml) | 선택 실행: Prometheus·Grafana·cAdvisor·Kafka JMX exporter |
-| Delta 유지보수 | [spark/delta_maintenance.py](../spark/delta_maintenance.py) | launchd로 매일 실행하는 보존기간/VACUUM 도구. properties 경로로 프레임 Bronze·Silver·Gold 테이블을 찾고, Gold는 보존 기간 1일, 나머지는 7일(로그 30일) |
+| Delta 유지보수 | [pipeline/delta_maintenance.py](../pipeline/delta_maintenance.py) | launchd로 매일 실행하는 보존기간/VACUUM 도구. properties 경로로 프레임 Bronze·Silver·Gold 테이블을 찾고, Gold는 보존 기간 1일, 나머지는 7일(로그 30일) |
 | 컨테이너 이미지 발행 | [.github/workflows/docker-image.yml](../.github/workflows/docker-image.yml) | main push 시 Collector 이미지를 GHCR에 발행. 전체 시스템을 자동 배포하는 구성은 아님 |
 | 선택·이전 경로 | Pub/Sub publisher/bootstrap/watcher, GCS용 dev/prod properties | 코드에 남아 있으나 현재 Kafka+로컬 기본 흐름에서는 사용하지 않음 |
 
-Gold의 실행 진입점은 [spark/silver_to_gold.py](../spark/silver_to_gold.py)다. Spark가 아니라 DuckDB로 계산하고 delta-rs로 쓰는 Python 프로세스다. 트리거마다 지난 갱신 뒤 Silver 분석용 네 테이블에 커밋된 파일에서 새 이벤트가 닿은 분을 찾고, 그 분과 진행 중이거나 Collector 기록이 바뀐 회차만 다시 집계해 `channel_minute_activity`(채널 × 1분)와 `broadcast_sessions`(방송 회차 1건)의 해당 행을 조건부 덮어쓰기로 교체한다. 같은 루프가 새 이벤트 없이도 회차 종료와 수집 공백을 반영한다. `--full`은 전체를 다시 계산한다. Gold만 DuckDB로 옮긴 이유는 [결정 기록](decisions/2026-11-08-gold-duckdb.md)에 있다. 방송 날짜는 회차 시작 시각의 KST 날짜다. 상세 규칙은 [Gold 계약](gold-data-contract.md), 방식을 고른 근거는 [결정 기록](decisions/2026-10-18-gold-live-refresh.md)에 있다.
+Gold의 실행 진입점은 [pipeline/gold/silver_to_gold.py](../pipeline/gold/silver_to_gold.py)다. Spark가 아니라 DuckDB로 계산하고 delta-rs로 쓰는 Python 프로세스다. 트리거마다 지난 갱신 뒤 Silver 분석용 네 테이블에 커밋된 파일에서 새 이벤트가 닿은 분을 찾고, 그 분과 진행 중이거나 Collector 기록이 바뀐 회차만 다시 집계해 `channel_minute_activity`(채널 × 1분)와 `broadcast_sessions`(방송 회차 1건)의 해당 행을 조건부 덮어쓰기로 교체한다. 같은 루프가 새 이벤트 없이도 회차 종료와 수집 공백을 반영한다. `--full`은 전체를 다시 계산한다. Gold만 DuckDB로 옮긴 이유는 [결정 기록](decisions/2026-11-08-gold-duckdb.md)에 있다. 방송 날짜는 회차 시작 시각의 KST 날짜다. 상세 규칙은 [Gold 계약](gold-data-contract.md), 방식을 고른 근거는 [결정 기록](decisions/2026-10-18-gold-live-refresh.md)에 있다.
 
 현재 기본 파이프라인은 프레임 단위 Bronze, 이벤트 단위 Silver, 방송 지표 Gold까지 지원한다. Gold는 [dashboard/app.py](../dashboard/app.py)의 별도 FastAPI 대시보드가 `deltalake`로 직접 읽는다. Collector 대시보드에는 링크만 있고, 대시보드의 "지금 채팅 속도"는 Collector `/channels`의 최근 60초 통계다. 감정·키워드 분석은 아직 연결되어 있지 않다.
 

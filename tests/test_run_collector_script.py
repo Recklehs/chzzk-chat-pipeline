@@ -9,6 +9,6 @@ def test_run_collector_uses_profile_resolution_and_bootstrap():
     script_text = RUN_COLLECTOR.read_text(encoding="utf-8")
 
     assert "collect_runtime_environment" in script_text
-    assert "collector.bootstrap_pubsub_raw_topic" in script_text
+    assert "collector.pubsub.bootstrap_pubsub_raw_topic" in script_text
     assert "APP_ENV" in script_text
     assert "ConvertFrom-Json" in script_text

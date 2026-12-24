@@ -30,7 +30,7 @@ def open_table(gold_path, name):
     try:
         return DeltaTable(f'{gold_path}/{name}')
     except TableNotFoundError as exc:
-        raise HTTPException(503, 'Gold 테이블이 아직 없습니다. spark/silver_to_gold.py를 먼저 실행하세요.') from exc
+        raise HTTPException(503, 'Gold 테이블이 아직 없습니다. pipeline/gold/silver_to_gold.py를 먼저 실행하세요.') from exc
 
 
 def read_table(gold_path, name, where=None):

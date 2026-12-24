@@ -19,4 +19,4 @@ COPY . .
 RUN mkdir -p /app/data
 
 # 8. 컨테이너가 시작될 때 실행할 기본 명령어
-CMD ["python", "chzzk_collector_server.py"]
+CMD ["python", "-m", "collector.server"]

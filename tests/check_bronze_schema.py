@@ -13,8 +13,8 @@ from pyspark.sql import SparkSession
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from spark.job import transform_raw_messages
-from spark.kafka_raw_to_bronze import RuntimeSettings, create_streaming_query
+from pipeline.bronze.transform import transform_raw_messages
+from pipeline.bronze.kafka_raw_to_bronze import RuntimeSettings, create_streaming_query
 
 
 def main():
@@ -69,7 +69,7 @@ def main():
             input_path = f"{directory}/input"
             batch.write.json(input_path)
             source = spark.readStream.schema(batch.schema).json(input_path)
-            with patch("spark.kafka_raw_to_bronze.create_stage_df", return_value=source):
+            with patch("pipeline.bronze.kafka_raw_to_bronze.create_stage_df", return_value=source):
                 for _ in range(2):
                     query = create_streaming_query(spark, settings)
                     try:

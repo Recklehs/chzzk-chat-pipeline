@@ -1,6 +1,6 @@
 # Gold 실시간 갱신 방식 결정
 
-작성일: 2026-10-18. 상태: **채택, 구현 완료**(`spark/silver_to_gold.py`). 계산 엔진은 2026-11-08 [DuckDB 전환](2026-11-08-gold-duckdb.md)으로 Spark에서 DuckDB로 바뀌었다. 진행 중인 회차를 처음부터 다시 계산하던 부분은 [분 단위 증분 갱신 결정](2026-10-21-gold-minute-incremental.md)(2026-10-21)으로 바뀌었다. 회차 전체 고유 참여자를 빼고, 회차 행을 분 단위 행에서 만든다. 데이터 계약은 [Gold 계약](../gold-data-contract.md)에 있다. 그림 설명은 [방송 성적표 갱신](../explainers/gold-session-refresh.html)에 있다.
+작성일: 2026-10-18. 상태: **채택, 구현 완료**(`pipeline/gold/silver_to_gold.py`). 계산 엔진은 2026-11-08 [DuckDB 전환](2026-11-08-gold-duckdb.md)으로 Spark에서 DuckDB로 바뀌었다. 진행 중인 회차를 처음부터 다시 계산하던 부분은 [분 단위 증분 갱신 결정](2026-10-21-gold-minute-incremental.md)(2026-10-21)으로 바뀌었다. 회차 전체 고유 참여자를 빼고, 회차 행을 분 단위 행에서 만든다. 데이터 계약은 [Gold 계약](../gold-data-contract.md)에 있다. 그림 설명은 [방송 성적표 갱신](../explainers/gold-session-refresh.html)에 있다.
 
 Gold를 어떻게 갱신할지 정하면서 검토한 선택지와 근거를 남긴다. 숫자는 2026-10-14~18 로컬 데이터(Bronze 프레임 88,129개, Silver 채팅 181,207건, 후원 710건, 방송 회차 8개)로 직접 측정하거나 실행한 결과다.
 
@@ -137,7 +137,7 @@ Silver를 스트리밍으로 읽되, 누적 집계를 하지 않고 "새 이벤�
 
 5초 아래로 줄이지 않은 이유:
 
-- 배치마다 Delta 파일과 로그 커밋이 생긴다. Silver 5초면 테이블마다 하루 약 1만 7천 커밋이다. 자동 압축은 켜져 있지만 로그 정리(VACUUM)가 필요해진다. `spark/delta_maintenance.py`는 예전 경로를 대상으로 하므로 손봐야 한다.
+- 배치마다 Delta 파일과 로그 커밋이 생긴다. Silver 5초면 테이블마다 하루 약 1만 7천 커밋이다. 자동 압축은 켜져 있지만 로그 정리(VACUUM)가 필요해진다. `pipeline/delta_maintenance.py`는 예전 경로를 대상으로 하므로 손봐야 한다.
 - Bronze, Silver, Gold가 각자 `local[*]`로 노트북 코어를 나눠 쓴다.
 - Silver는 배치마다 기존 테이블 전체에서 중복 후보를 찾는다(`load_matches`). 데이터가 쌓이면 3.5초도 늘어난다.
 

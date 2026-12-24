@@ -5,14 +5,14 @@
 - collector는 채널 모니터링, HTTP 기반 채널 제어, raw 이벤트 발행만 담당한다.
 - collector의 기본 이벤트 백엔드는 Kafka다. 기존 Pub/Sub는 `EVENT_BUS_BACKEND=pubsub`를 명시할 때만 사용한다.
 - Spark는 별도 수동 실행 런타임으로 유지하며, 현재는 Kafka raw topic만 읽어 Bronze / Dead Letter Delta를 적재한다.
-- 기본 `spark/conf/local.properties`는 `data/output/local` 아래에 적재하며 GCS 연결과 ADC 인증을 요구하지 않는다.
+- 기본 `pipeline/conf/local.properties`는 `data/output/local` 아래에 적재하며 GCS 연결과 ADC 인증을 요구하지 않는다.
 - collector 실행 프로필과 raw 이벤트 백엔드 선택은 루트 `.env` 의 `APP_ENV=test|prod`, `EVENT_BUS_BACKEND=pubsub|kafka` 로 고르고 실제 연결값은 `.env.test` 또는 `.env.prod` 에서 읽는다.
 
 ## 아키텍처
 
 ### 실시간 수집 경로
 
-- `chzzk_collector_server.py`
+- `collector/server.py`
 - `collector/app.py`
 - `collector/runtime.py`
 - `collector/publisher.py`
@@ -69,17 +69,17 @@
 
 ## 보조 도구
 
-- `collector/bootstrap_pubsub_raw_topic.py`
+- `collector/pubsub/bootstrap_pubsub_raw_topic.py`
   - test + Pub/Sub 모드에서 raw topic을 idempotent 하게 생성한다.
-- `collector/watch_pubsub_raw_messages.py`
+- `collector/pubsub/watch_pubsub_raw_messages.py`
   - 현재 `APP_ENV` 프로필을 읽어 raw topic을 구독하는 debug watcher를 실행한다.
-- `collector/watcher_pubsub_raw_messages.py`
+- `collector/pubsub/watcher_pubsub_raw_messages.py`
   - 위 watcher의 alias entrypoint다.
 
 ## Spark 계약
 
 - Spark는 아직 Pub/Sub를 직접 읽지 않는다.
-- `spark/kafka_raw_to_bronze.py` 가 Kafka raw topic을 읽는다.
+- `pipeline/bronze/kafka_raw_to_bronze.py` 가 Kafka raw topic을 읽는다.
 - 기본 base 경로: `data/output/local/frames` (`app.bucket.uri`는 로컬 경로도 지원한다.)
 - Bronze: `<base>/bronze`
 - Dead Letter 설정은 호환용으로 유지하지만 새 Bronze 작업은 쓰지 않는다.
