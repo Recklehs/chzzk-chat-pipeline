@@ -43,7 +43,8 @@ def kind(value):
 
 def is_object(value):
     F = _F()
-    return F.coalesce(F.try_variant_get(value, '$', 'map<string,variant>').isNotNull(), F.lit(False))
+    # An empty struct asks only "is it an object"; map<string,variant> would copy every key and value to answer that.
+    return F.coalesce(F.try_variant_get(value, '$', 'struct<>').isNotNull(), F.lit(False))
 
 
 def is_string(value):
@@ -54,6 +55,16 @@ def is_string(value):
 def string_of(value):
     F = _F()
     return F.when(is_string(value), F.try_variant_get(value, '$', 'string'))
+
+
+def distinct_values(entries, element):
+    """The non-NULL entries of a list of columns, each once; `element` is their Spark type.
+
+    Not array_compact, array_sort or transform: those take a lambda, which Spark cannot compile, and it then also
+    interprets everything inside their argument. Here that is every check of parse(), JSON access included.
+    """
+    F = _F()
+    return F.array_except(F.array(*entries), F.array(F.lit(None).cast(element)))
 
 
 def is_blank(text):
@@ -140,13 +151,57 @@ class Item:
         return F.when(valid, n)
 
 
+class Steps:
+    """Records parse()'s DataFrame calls so later batches replay them without building the expressions again.
+
+    parse() is some 6,000 py4j round trips and gives the same Column objects for every batch of one schema. Columns that
+    do not refer to each other are added by one withColumns call, because each call analyzes the plan again.
+    """
+
+    def __init__(self, columns, dtypes):
+        self.columns, self.dtypes, self.calls = columns, dtypes, []
+
+    def select(self, *columns):
+        self.calls.append(('select', columns))
+        return self
+
+    def withColumn(self, name, column):
+        text = str(column)
+        last = self.calls[-1] if self.calls else None
+        if last and last[0] == 'withColumns' and name not in last[1] and not any(known in text for known in last[1]):
+            last[1][name] = column
+        else:
+            self.calls.append(('withColumns', {name: column}))
+        return self
+
+    def replay(self, df):
+        for method, value in self.calls:
+            df = df.select(*value) if method == 'select' else df.withColumns(value)
+        return df
+
+
+_PARSE_STEPS = {}
+
+
 def parse(batch, now):
     """parse_frame for every frame: one row per output record with `kind` row, quarantine or metric."""
     F = _F()
-    frames = batch
+    # Columns live in one JVM, so the session is part of the key.
+    key = (batch.sparkSession.sparkContext.applicationId, tuple(batch.dtypes))
+    if key not in _PARSE_STEPS:
+        _PARSE_STEPS[key] = parse_steps(Steps(batch.columns, batch.dtypes))
+    parsed = _PARSE_STEPS[key].replay(batch)
+    # `now` is the only value that changes between batches.
+    return parsed.withColumn('silver_processed_at', F.lit(now).cast('timestamp'))
+
+
+def parse_steps(frames):
+    F = _F()
     for unit_column in ('kafka_timestamp', 'ingested_at'):
         if unit_column in frames.columns:
             frames = frames.withColumn(f'{unit_column}_us', F.unix_micros(unit_column))
+            frames.columns = [*frames.columns, f'{unit_column}_us']
+            frames.dtypes = [*frames.dtypes, (f'{unit_column}_us', 'bigint')]
     kafka = ('us', integer_column(frames, 'kafka_timestamp_us')) if 'kafka_timestamp_us' in frames.columns \
         else ('ms', integer_column(frames, 'kafka_timestamp_ms'))
     ingested = ('us', integer_column(frames, 'ingested_at_us')) if 'ingested_at_us' in frames.columns \
@@ -292,8 +347,8 @@ def parse(batch, now):
                     | (F.coalesce(F.is_variant_null(streaming_channel), F.lit(False)) & F.col('channel_id').isNull()))
     p.fail(streaming_channel.isNotNull() & ~same_channel, 'extras.streamingChannelId', 'CHANNEL_ID_CONFLICT')
 
-    df = df.withColumn('_errors', F.array_compact(F.array(*p.errors)))
-    df = df.withColumn('quality_flags', F.array_sort(F.array_distinct(F.array_compact(F.array(*p.flags)))))
+    df = df.withColumn('_errors', distinct_values(p.errors, 'struct<code:string,field:string>'))
+    df = df.withColumn('quality_flags', F.sort_array(distinct_values(p.flags, 'string')))
     errors = F.when(F.col('_early').isNotNull(), F.array(F.col('_early'))).otherwise(F.col('_errors'))
     kind_column = (F.when(F.col('metric').isNotNull(), 'metric')
                    .when(F.size(errors) > 0, 'quarantine').otherwise('row'))
@@ -301,15 +356,15 @@ def parse(batch, now):
         kind_column.alias('kind'), 'metric', 'topic', 'partition', 'offset', F.col('body_index').cast('int').alias('body_index'),
         'source_cmd', 'cmd', 'message_type_code', 'table', 'channel_id', F.col('_channel').alias('frame_channel_id'),
         'msg_time_ms', 'event_time', 'event_date_kst', 'kafka_timestamp', 'bronze_ingested_at',
-        F.lit(now).cast('timestamp').alias('silver_processed_at'), 'quality_flags',
+        F.lit(None).cast('timestamp').alias('silver_processed_at'), 'quality_flags',
         'chat_channel_id', 'message_status', 'actor_user_id', 'nickname', 'actor_user_role', 'message',
         'sender_subscription_months', 'sender_subscription_tier',
         'donation_id', 'donation_type', 'pay_type', 'pay_amount', 'is_anonymous',
         'gift_id', 'gift_type', 'recipient_user_id', 'gift_tier_no',
         'subscription_months', 'subscription_tier_no', 'subscription_tier_name',
         'classification_reason', 'observed_donation_type', 'observed_gift_type',
-        F.array_sort(F.array_distinct(F.transform(errors, lambda e: e['code']))).alias('error_codes'),
-        F.array_sort(F.array_distinct(F.transform(errors, lambda e: e['field']))).alias('error_fields'),
+        F.sort_array(F.array_distinct(errors['code'])).alias('error_codes'),
+        F.sort_array(F.array_distinct(errors['field'])).alias('error_fields'),
         F.col('_early').isNotNull().alias('early'))
 
 
@@ -425,7 +480,14 @@ def write_batch(batch, batch_id, output_path, bronze_path=None):
     # plan, and analyzing the unions of those copies exhausts the driver heap even for a one-row batch.
     before = set(local_checkpoints(spark))
     try:
-        parsed = parse(batch, now).localCheckpoint()
+        # As one whole-stage method parse() passes the JVM's 64 KB limit: Spark would fail to compile it, every batch,
+        # before falling back to compiling each projection on its own. Go there directly.
+        whole_stage = spark.conf.get('spark.sql.codegen.wholeStage')
+        spark.conf.set('spark.sql.codegen.wholeStage', 'false')
+        try:
+            parsed = parse(batch, now).localCheckpoint()
+        finally:
+            spark.conf.set('spark.sql.codegen.wholeStage', whole_stage)
         return _reconcile_and_write(spark, parsed, batch, batch_id, output_path, now, totals)
     finally:
         release_checkpoints(spark, before)
