@@ -24,6 +24,7 @@ class SilverSettings:
     checkpoint_path: str
     runtime: RuntimeSettings
     available_now: bool = False
+    max_bytes_per_trigger: str | None = None
 
 
 def load_settings(argv=None):
@@ -50,7 +51,8 @@ def load_settings(argv=None):
     properties.setdefault('spark.databricks.delta.snapshotPartitions', '4')
     runtime = replace(runtime, spark_app_name='chzzk-bronze-to-silver', spark_properties=properties,
                       processing_time=props.get('app.silver.trigger.interval', runtime.processing_time))
-    return SilverSettings(str(bronze), str(output), str(checkpoint), runtime, args.available_now)
+    return SilverSettings(str(bronze), str(output), str(checkpoint), runtime, args.available_now,
+                          props.get('app.silver.maxBytesPerTrigger'))
 
 
 @contextmanager
@@ -84,7 +86,11 @@ def writer_lock(settings):
 
 
 def create_query(spark, settings):
-    frames = spark.readStream.format('delta').load(settings.bronze_path)
+    reader = spark.readStream.format('delta')
+    if settings.max_bytes_per_trigger:
+        # A soft limit: whole files are taken until it is passed, so one large file still arrives in one batch.
+        reader = reader.option('maxBytesPerTrigger', settings.max_bytes_per_trigger)
+    frames = reader.load(settings.bronze_path)
     writer = (frames.writeStream.option('checkpointLocation', settings.checkpoint_path)
               .foreachBatch(lambda batch, batch_id: write_batch(batch, batch_id, settings.output_path, settings.bronze_path)))
     writer = writer.trigger(availableNow=True) if settings.available_now else writer.trigger(processingTime=settings.runtime.processing_time)

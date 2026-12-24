@@ -187,6 +187,9 @@ def test_runtime_paths_and_lock_prevent_mixed_or_concurrent_writers(tmp_path):
     props.write_text(f'app.bucket.uri={base}\napp.kafka.bootstrap.servers=localhost:9092\napp.kafka.topic=raw\napp.kafka.startingOffsets=earliest\n')
     settings=load_settings(['--properties-file',str(props),'--available-now'])
     assert settings.output_path==str(base/'silver') and settings.checkpoint_path==str(base/'silver_checkpoint')
+    assert settings.max_bytes_per_trigger is None
+    props.write_text(props.read_text()+'app.silver.maxBytesPerTrigger=64m\n')
+    assert load_settings(['--properties-file',str(props)]).max_bytes_per_trigger=='64m'
     with writer_lock(settings):
         with pytest.raises(RuntimeError,match='writer'):
             with writer_lock(settings):pass
