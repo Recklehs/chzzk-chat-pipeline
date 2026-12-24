@@ -536,6 +536,8 @@ GCS용 프로필을 명시적으로 사용할 때만 ADC를 준비합니다. 기
 .venv/bin/pytest -q
 ```
 
+`.env.test`와 `.env.prod`가 필요합니다. 없으면 `.env.test.example`, `.env.prod.example`을 복사하세요. PR과 `main` push마다 GitHub Actions(`.github/workflows/tests.yml`)가 같은 테스트를 실행합니다.
+
 실제 Spark/Delta 스트리밍으로 프레임 원문 보존, 다양한 본문 형식, `10100` 제외, 체크포인트 재시작 시 중복 방지를 확인하려면 JDK 17의 `JAVA_HOME`을 설정한 뒤 실행합니다. 임시 테이블을 사용합니다.
 
 ```bash
