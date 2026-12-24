@@ -94,13 +94,7 @@ def write_batch(batch, batch_id, output_path, bronze_path):
     """
     if len(batch.select('offset').take(SMALL_BATCH_FRAMES + 1)) > SMALL_BATCH_FRAMES:
         return native.write_batch(batch, batch_id, output_path, bronze_path)
-    try:
-        return store.write_batch(batch, batch_id, output_path, bronze_path)
-    except UnicodeEncodeError as exc:
-        # An unpaired surrogate (\\ud800) passes json.loads but cannot be stored; VARIANT replaces it. Silver writes are
-        # idempotent, so running the whole batch again is safe.
-        print(f'[spark-silver] batch {batch_id}: {exc!r}, retrying with Spark expressions', flush=True)
-        return native.write_batch(batch, batch_id, output_path, bronze_path)
+    return store.write_batch(batch, batch_id, output_path, bronze_path)
 
 
 def create_query(spark, settings):

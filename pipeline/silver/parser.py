@@ -27,13 +27,23 @@ def text(value):
     return value if isinstance(value, str) and value.strip() else None
 
 
+SURROGATE = re.compile(r'\\u[dD][89a-fA-F]')
+
+
 def reject_constant(name):
     raise ValueError(f'{name} is not JSON')
 
 
 def load_json(text):
-    """json.loads without its NaN and Infinity extension, which Spark's VARIANT rejects too."""
-    return json.loads(text, parse_constant=reject_constant)
+    """json.loads that agrees with Spark's VARIANT: no NaN or Infinity, and `?` for each half of a broken surrogate pair.
+
+    Python keeps such a half, Delta stores something else, and the next replay of the frame would then look like a
+    source conflict and quarantine a good row.
+    """
+    value = json.loads(text, parse_constant=reject_constant)
+    if SURROGATE.search(text):
+        value = json.loads(json.dumps(value, ensure_ascii=False).encode('utf-8', 'replace'))
+    return value
 
 
 def object_value(value):

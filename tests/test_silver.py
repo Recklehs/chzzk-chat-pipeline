@@ -202,3 +202,8 @@ def test_runtime_paths_and_lock_prevent_mixed_or_concurrent_writers(tmp_path):
 def test_json_constants_python_alone_accepts_are_invalid_json(constant):
     payload = frame()['payload_json'].replace('"hello"', constant)
     assert parse(frame(payload_json=payload))[0]['error_codes'] == ['INVALID_JSON']
+
+
+def test_broken_surrogate_pairs_become_question_marks_and_valid_pairs_stay():
+    payload = frame()['payload_json'].replace('"hello"', r'"\ud800 \uD83D\uDE00 \ude00\ud83d"')
+    assert parse(frame(payload_json=payload))[0]['message'] == '? \U0001f600 ??'

@@ -107,20 +107,18 @@ def main():
                 else:raise AssertionError('failure not injected')
             silver_store.write_batch(mixed,0,partial)
             assert [spark.read.format('delta').load(f'{partial}/{t}').count() for t in ('chat_messages','donations')]==[1,1]
-            # The batch writer: small batches in Python, large ones and text Python cannot store in Spark.
+            # The batch writer: small batches in Python, larger ones in Spark.
             from pipeline.silver import bronze_to_silver
-            surrogate=df([frame([message(msg='x')],offset=0,payload_json=frame([message(msg='x')])['payload_json'].replace('"x"','"\\ud800"'))])
             source=root+'/routing-bronze'
-            for limit,batch,expected in ((2,df([frame(offset=0),frame(offset=1)]),['store']),(1,df([frame(offset=0),frame(offset=1)]),['native']),(2,surrogate,['store','native'])):
+            for limit,batch,expected in ((2,df([frame(offset=0),frame(offset=1)]),['store']),(1,df([frame(offset=0),frame(offset=1)]),['native'])):
                 called=[]
                 def spy(name,real):return lambda *args,**kwargs:(called.append(name),real(*args,**kwargs))[1]
                 with (patch.object(bronze_to_silver,'SMALL_BATCH_FRAMES',limit),
                       patch.object(silver_store,'write_batch',side_effect=spy('store',silver_store.write_batch)),
                       patch.object(silver_native,'write_batch',side_effect=spy('native',silver_native.write_batch))):
                     batch.write.format('delta').mode('overwrite').save(source)
-                    bronze_to_silver.write_batch(batch,0,f'{root}/routing-{limit}-{len(expected)}',source)
+                    bronze_to_silver.write_batch(batch,0,f'{root}/routing-{limit}',source)
                 assert called==expected,called
-            assert spark.read.format('delta').load(f'{root}/routing-2-2/chat_messages').count()==1
             print('Delta replay and quarantine-first crash recovery passed.',flush=True)
             from pipeline.silver.bronze_to_silver import create_query, load_settings, writer_lock
             from pyspark.sql import functions as F

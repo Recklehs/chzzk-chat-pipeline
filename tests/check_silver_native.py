@@ -224,6 +224,12 @@ def scenarios():
                           frame([donation()], cmd=93102, offset=1), frame([gift('one'), gift('two')], cmd=93102, offset=2),
                           frame([message(11, extras={'month': 8})] * 2, cmd=93102, offset=3),
                           frame([donation(-1)], cmd=93102, offset=4), frame([donation(-1)], cmd=93102, offset=4)]]
+    def escaped(text, **changes):
+        broken = frame([message(msg='x'), donation(id='x')], **changes)
+        return {**broken, 'payload_json': broken['payload_json'].replace('"x"', text)}
+    broken = [escaped(r'"\ud800"', offset=0), escaped(r'"a\udc00b"', offset=1), escaped(r'"\ude00\ud83d"', offset=2),
+              escaped(r'"\ud83d\ude00"', offset=3), escaped('NaN', offset=4)]
+    yield 'broken_text', [broken, broken]
     yield 'source_conflict', [[frame(offset=0)], [frame([donation()], cmd=93102, offset=0)],
                               [frame([donation()], cmd=93102, offset=9)], [frame(offset=0)]]
     yield 'chained_conflict', [
