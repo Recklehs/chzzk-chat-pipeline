@@ -533,10 +533,12 @@ def _reconcile_and_write(spark, parsed, batch, batch_id, output_path, now, total
     stored = {t: spark.read.format('delta').load(f'{output_path}/{t}') for t in TABLES}
     source_keys = incoming.select(*SOURCE_KEY).distinct()
     business_keys = incoming.filter(F.col('biz_token').isNotNull()).select(F.col('biz_token').alias('_key')).distinct()
+    # A literal offset range lets Delta skip files by their min/max offsets; the join alone reads every file ever written.
+    low, high = incoming.agg(F.min('offset'), F.max('offset')).first()
     existing_parts = []
     for t in TABLES:
         with_keys = stored[t].withColumn('_key', business_token(t))
-        matched = with_keys.join(source_keys, list(SOURCE_KEY), 'left_semi')
+        matched = with_keys.filter(F.col('offset').between(low, high)).join(source_keys, list(SOURCE_KEY), 'left_semi')
         if t in BUSINESS_KEYS:
             matched = matched.unionByName(with_keys.join(business_keys, '_key', 'left_semi'))
         existing_parts.append(records(matched.drop('_key').dropDuplicates(list(SOURCE_KEY)), t, 1))
@@ -642,8 +644,9 @@ def _decide(spark, parsed, incoming_rows, incoming_quarantine, incoming, all_rec
                  .dropDuplicates(list(SOURCE_KEY)).localCheckpoint())
         count = added.count()
         if count:
-            (target.alias('t').merge(added.alias('s'), match_expression(BUSINESS_KEYS.get(t, SOURCE_KEY)))
-             .whenNotMatchedInsertAll().execute())
+            # `winners` already excludes every stored key, and the writer lock keeps other writers out, so a MERGE would
+            # look the same keys up again. A retried batch finds the rows it wrote before as stored rows.
+            added.write.format('delta').mode('append').save(f'{output_path}/{t}')
             totals['inserted'] += count
     print('[spark-silver] ' + json.dumps({'batch_id': batch_id, 'status': 'completed', **totals},
                                          ensure_ascii=False, sort_keys=True, separators=(',', ':')), flush=True)
