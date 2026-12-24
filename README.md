@@ -23,7 +23,6 @@
 │   └── templates/
 ├── spark/
 │   ├── config.py
-│   ├── session.py
 │   ├── job.py
 │   ├── delta_maintenance.py
 │   ├── kafka_raw_to_bronze.py
@@ -41,8 +40,6 @@
 │   ├── app.py
 │   └── templates/
 ├── chzzk_collector_server.py
-├── chzzk_control.py
-├── kafka_raw_publisher.py
 ├── run_collector.ps1
 ├── run_server.sh
 ├── .env.example
@@ -524,7 +521,7 @@ GCS용 프로필을 명시적으로 사용할 때만 ADC를 준비합니다. 기
 대신 아래를 검증합니다.
 
 - collector API 회귀 테스트
-- Spark runtime 설정 / session 테스트
+- Spark runtime 설정 테스트
 - Spark Bronze job 단위 테스트
 - Silver 분류·검증·중복·충돌 처리 및 실행 설정 테스트
 - Gold 방송 회차 입력, 갱신 대상 판정, 층별 배치 간격 설정 검증

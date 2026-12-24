@@ -131,7 +131,7 @@ flowchart TB
     QUERY <--> CP[("Checkpoint<br/>오프셋 · 배치 진행 정보")]
 ```
 
-- [spark/kafka_raw_to_bronze.py](../spark/kafka_raw_to_bronze.py)가 기본 실행 진입점이다. `spark.run` 라이브러리 경로도 같은 `transform_raw_messages`를 사용한다.
+- [spark/kafka_raw_to_bronze.py](../spark/kafka_raw_to_bronze.py)가 기본 실행 진입점이다.
 - [spark/config.py](../spark/config.py)는 `app.bucket.uri=data/output/local/frames`에서 새 `bronze`, `checkpoint` 경로를 만든다. 기존 `data/output/local`의 채팅 테이블과 체크포인트는 보존한다.
 - Kafka 메시지 한 개가 Bronze 한 행이다. `payload_json`은 원문을 그대로 보존하며 `bdy`가 배열·객체·빈 값이어도 저장한다. cmd 추출 실패 시 `cmd=null`로 남긴다. 새 Bronze 작업은 DLQ를 쓰지 않는다.
 - `10100` 연결 응답은 SQLite 전용이다. 과거 Kafka에 남은 연결 응답도 Bronze에서는 제외한다.
@@ -163,7 +163,6 @@ Silver의 실행 진입점은 [spark/bronze_to_silver.py](../spark/bronze_to_sil
 | Delta 유지보수 | [spark/delta_maintenance.py](../spark/delta_maintenance.py) | launchd로 매일 실행하는 보존기간/VACUUM 도구. properties 경로로 프레임 Bronze·Silver·Gold 테이블을 찾고, Gold는 보존 기간 1일, 나머지는 7일(로그 30일) |
 | 컨테이너 이미지 발행 | [.github/workflows/docker-image.yml](../.github/workflows/docker-image.yml) | main push 시 Collector 이미지를 GHCR에 발행. 전체 시스템을 자동 배포하는 구성은 아님 |
 | 선택·이전 경로 | Pub/Sub publisher/bootstrap/watcher, GCS용 dev/prod properties | 코드에 남아 있으나 현재 Kafka+로컬 기본 흐름에서는 사용하지 않음 |
-| 호환 진입점 | `chzzk_control.py`, `kafka_raw_publisher.py` | collector 모듈을 재노출하는 얇은 파일 |
 
 Gold의 실행 진입점은 [spark/silver_to_gold.py](../spark/silver_to_gold.py)다. Spark가 아니라 DuckDB로 계산하고 delta-rs로 쓰는 Python 프로세스다. 트리거마다 지난 갱신 뒤 Silver 분석용 네 테이블에 커밋된 파일에서 새 이벤트가 닿은 분을 찾고, 그 분과 진행 중이거나 Collector 기록이 바뀐 회차만 다시 집계해 `channel_minute_activity`(채널 × 1분)와 `broadcast_sessions`(방송 회차 1건)의 해당 행을 조건부 덮어쓰기로 교체한다. 같은 루프가 새 이벤트 없이도 회차 종료와 수집 공백을 반영한다. `--full`은 전체를 다시 계산한다. Gold만 DuckDB로 옮긴 이유는 [결정 기록](decisions/2026-11-08-gold-duckdb.md)에 있다. 방송 날짜는 회차 시작 시각의 KST 날짜다. 상세 규칙은 [Gold 계약](gold-data-contract.md), 방식을 고른 근거는 [결정 기록](decisions/2026-10-18-gold-live-refresh.md)에 있다.
 
