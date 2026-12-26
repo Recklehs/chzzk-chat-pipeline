@@ -20,5 +20,5 @@ def test_requirements_umbrella_includes_collector_and_spark_files():
 
     assert "-r requirements-collector.txt" in requirements_text
     assert "-r requirements-spark.txt" in requirements_text
-    assert "google-cloud-pubsub" in collector_requirements
+    assert "aiokafka" in collector_requirements
     assert "pyspark==4.0.1" in spark_requirements

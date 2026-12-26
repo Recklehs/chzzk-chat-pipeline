@@ -49,13 +49,11 @@ flowchart TB
     USER -->|"방송 분석 조회"| GD
     USER -.-> UI
     UI -. "Docker 내부 kafka:29092" .-> K
-    REDIS[("Redis · 선택 구성<br/>대시보드 상태 캐시 / TTL 10초")]
-    COL -. "상태 조회 캐시" .-> REDIS
 ```
 
 - Collector 내부 모듈은 하나의 Python 프로세스에서 동작한다. 채널마다 별도 서버를 띄우지 않고 비동기 작업을 만든다.
-- Kafka와 Kafka UI는 각각 Docker 컨테이너다. 기본 Compose에 Collector·Spark·Redis 컨테이너는 없다.
-- Spark는 Collector와 별도로 시작하고 종료한다. 기본 실행 경로에 GCS와 Google 인증은 필요하지 않다.
+- Kafka와 Kafka UI는 각각 Docker 컨테이너다. 기본 Compose에 Collector·Spark 컨테이너는 없다.
+- Spark는 Collector와 별도로 시작하고 종료한다.
 - Collector 대시보드는 Collector의 메모리 통계를 보여준다. 파이프라인 결과(Gold)는 별도 Gold 대시보드(:8001)가 보여준다.
 
 ## 2. Collector 모듈 연결
@@ -85,7 +83,6 @@ flowchart TB
     PUB --> KAFKA["Kafka"]
     RUN -->|"발행 성공 후 통계 반영"| COUNT
     COUNT -->|"통계 스냅샷"| COORD
-    APP -.-> CACHE["collector/redis/<br/>client · cache · keys"]
     RUN -.-> METRIC["collector/metrics.py<br/>카운터 · 지연시간 계측"]
     PUB -.-> METRIC
     METRIC -. "활성화 시 /metrics" .-> APP
@@ -98,9 +95,8 @@ flowchart TB
 | [collector/env_profiles.py](../collector/env_profiles.py), [config.py](../collector/config.py) | 프로필 선택, 설정 로딩 | `.env`와 선택 프로필 → `AppSettings` |
 | [collector/control.py](../collector/control.py) | 채널 저장, 방송 조회, 작업 조율, 통계 | SQLite·CHZZK API·수집 작업 관리 |
 | [collector/runtime.py](../collector/runtime.py) | 토큰 발급, WebSocket 연결/수신/PING/재연결 | 원본 발행 후 통계 갱신 |
-| [collector/event_bus.py](../collector/event_bus.py) | 백엔드 이름 검증, 공통 계약 | Kafka가 기본, Pub/Sub는 명시적 선택 |
-| [collector/publisher.py](../collector/publisher.py) | 백엔드 선택, 메시지 직렬화·발행 | 실제 수신 경로는 원본 bytes 재사용 |
-| [collector/redis/cache.py](../collector/redis/cache.py) | 대시보드 상태 JSON 캐시 | Redis 미사용/장애 시 상태 직접 조회 |
+| [collector/event_bus.py](../collector/event_bus.py) | `EVENT_BUS_BACKEND` 값 검증 | Kafka만 지원, 다른 값이면 시작 시 오류 |
+| [collector/publisher.py](../collector/publisher.py) | 메시지 직렬화·Kafka 발행 | 실제 수신 경로는 원본 bytes 재사용 |
 | [collector/metrics.py](../collector/metrics.py) | 수신량, 발행 성공/실패, 지연 계측 | `METRICS_ENABLED=true`일 때 HTTP 노출 |
 | [collector/templates/dashboard.html](../collector/templates/dashboard.html) | 채널 제어·수집 현황 화면 | `/dashboard/api/state`를 주기적으로 조회 |
 
@@ -162,7 +158,6 @@ Silver의 실행 진입점은 [pipeline/silver/bronze_to_silver.py](../pipeline/
 | 관측 도구 | [kafka/compose.benchmark.yaml](../kafka/compose.benchmark.yaml) | 선택 실행: Prometheus·Grafana·cAdvisor·Kafka JMX exporter |
 | Delta 유지보수 | [pipeline/delta_maintenance.py](../pipeline/delta_maintenance.py) | launchd로 매일 실행하는 보존기간/VACUUM 도구. properties 경로로 프레임 Bronze·Silver·Gold 테이블을 찾고, Gold는 보존 기간 1일, 나머지는 7일(로그 30일) |
 | 컨테이너 이미지 발행 | [.github/workflows/docker-image.yml](../.github/workflows/docker-image.yml) | main push 시 Collector 이미지를 GHCR에 발행. 전체 시스템을 자동 배포하는 구성은 아님 |
-| 선택·이전 경로 | Pub/Sub publisher/bootstrap/watcher, GCS용 dev/prod properties | 코드에 남아 있으나 현재 Kafka+로컬 기본 흐름에서는 사용하지 않음 |
 
 Gold의 실행 진입점은 [pipeline/gold/silver_to_gold.py](../pipeline/gold/silver_to_gold.py)다. Spark가 아니라 DuckDB로 계산하고 delta-rs로 쓰는 Python 프로세스다. 트리거마다 지난 갱신 뒤 Silver 분석용 네 테이블에 커밋된 파일에서 새 이벤트가 닿은 분을 찾고, 그 분과 진행 중이거나 Collector 기록이 바뀐 회차만 다시 집계해 `channel_minute_activity`(채널 × 1분)와 `broadcast_sessions`(방송 회차 1건)의 해당 행을 조건부 덮어쓰기로 교체한다. 같은 루프가 새 이벤트 없이도 회차 종료와 수집 공백을 반영한다. `--full`은 전체를 다시 계산한다. Gold만 DuckDB로 옮긴 이유는 [결정 기록](decisions/2026-11-08-gold-duckdb.md)에 있다. 방송 날짜는 회차 시작 시각의 KST 날짜다. 상세 규칙은 [Gold 계약](gold-data-contract.md), 방식을 고른 근거는 [결정 기록](decisions/2026-10-18-gold-live-refresh.md)에 있다.
 

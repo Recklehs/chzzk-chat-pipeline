@@ -18,31 +18,16 @@ def load_publisher_module():
     sys.modules.pop("collector.publisher", None)
     return importlib.import_module("collector.publisher")
 
-def make_settings(control_module, *, backend="pubsub"):
-    return control_module.AppSettings(
-        event_bus_backend=backend,
-        kafka_bootstrap_servers="localhost:9092",
-        kafka_topic="chzzk.events.raw",
-        kafka_client_id="chzzk-collector",
-        pubsub_project_id="demo-project",
-        pubsub_raw_topic="raw-topic",
-    )
 
-
-def test_load_settings_defaults_to_kafka_and_uses_google_cloud_project(monkeypatch):
+def test_load_settings_defaults_to_kafka(monkeypatch):
     module = load_config_module()
     monkeypatch.setattr(module, "load_runtime_env", lambda: None)
     monkeypatch.delenv("API_KEY", raising=False)
     monkeypatch.delenv("EVENT_BUS_BACKEND", raising=False)
-    monkeypatch.delenv("PUBSUB_PROJECT_ID", raising=False)
-    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "fallback-project")
-    monkeypatch.setenv("PUBSUB_RAW_TOPIC", "raw-topic")
 
     settings = module.load_settings_from_env()
 
     assert settings.event_bus_backend == "kafka"
-    assert settings.pubsub_project_id == "fallback-project"
-    assert settings.pubsub_raw_topic == "raw-topic"
     assert settings.metrics_enabled is False
 
 
@@ -110,17 +95,6 @@ def test_load_settings_rejects_invalid_event_bus_backend(monkeypatch):
 
     with pytest.raises(ValueError, match="Unsupported EVENT_BUS_BACKEND"):
         module.load_settings_from_env()
-
-
-def test_build_default_raw_publisher_selects_backend():
-    control_module = importlib.import_module("collector.control")
-    publisher_module = load_publisher_module()
-
-    pubsub_settings = make_settings(control_module, backend="pubsub")
-    kafka_settings = make_settings(control_module, backend="kafka")
-
-    assert isinstance(publisher_module.build_default_raw_publisher(pubsub_settings), publisher_module.PubSubRawPublisher)
-    assert isinstance(publisher_module.build_default_raw_publisher(kafka_settings), publisher_module.KafkaRawPublisher)
 
 
 def test_build_default_raw_publisher_passes_kafka_batching_options():

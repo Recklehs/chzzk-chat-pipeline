@@ -15,9 +15,6 @@ def test_local_profile_loads_without_cloud_configuration():
     assert settings.dead_letter_path == "data/output/local/frames/dead_letter"
     assert settings.checkpoint_path == "data/output/local/frames/checkpoint"
     assert settings.kafka_starting_offsets == "earliest"
-    assert not settings.uses_gcs()
-    assert not any("fs.gs." in key for key in settings.spark_properties)
-    assert "gcs-connector" not in settings.spark_properties.get("spark.jars.packages", "")
     # spark-submit resolves its JVM classpath before the Python session builder runs.
     packages = settings.spark_properties["spark.jars.packages"].split(",")
     assert "org.apache.spark:spark-sql-kafka-0-10_2.13:4.0.1" in packages
@@ -63,12 +60,12 @@ def test_load_job_config_requires_all_app_keys(tmp_path):
 
 
 def test_derive_storage_paths_creates_sibling_directories():
-    paths = derive_storage_paths("gs://bucket/chzzk/local/")
+    paths = derive_storage_paths("/data/bucket/chzzk/local/")
 
     assert paths == {
-        "bronze_path": "gs://bucket/chzzk/local/bronze",
-        "dead_letter_path": "gs://bucket/chzzk/local/dead_letter",
-        "checkpoint_path": "gs://bucket/chzzk/local/checkpoint",
+        "bronze_path": "/data/bucket/chzzk/local/bronze",
+        "dead_letter_path": "/data/bucket/chzzk/local/dead_letter",
+        "checkpoint_path": "/data/bucket/chzzk/local/checkpoint",
     }
 
 
@@ -81,7 +78,7 @@ def test_load_job_config_rejects_placeholder_bucket_uri(tmp_path):
                 "app.kafka.bootstrap.servers=localhost:9092",
                 "app.kafka.topic=chzzk.events.raw",
                 "app.kafka.startingOffsets=latest",
-                "app.bucket.uri=gs://your-bucket/chzzk/local",
+                "app.bucket.uri=/data/your-bucket/chzzk/local",
             ]
         ),
         encoding="utf-8",
@@ -101,7 +98,7 @@ def test_load_job_config_derives_storage_paths_from_bucket_uri(tmp_path):
                 "app.kafka.bootstrap.servers=localhost:9092",
                 "app.kafka.topic=chzzk.events.raw",
                 "app.kafka.startingOffsets=latest",
-                "app.bucket.uri=gs://bucket/chzzk/local",
+                "app.bucket.uri=/data/bucket/chzzk/local",
             ]
         ),
         encoding="utf-8",
@@ -112,10 +109,10 @@ def test_load_job_config_derives_storage_paths_from_bucket_uri(tmp_path):
     assert config.properties_path == Path(properties_file).resolve()
     assert config.spark_properties["spark.master"] == "local[*]"
     assert config.app_properties["app.kafka.topic"] == "chzzk.events.raw"
-    assert config.bucket_uri == "gs://bucket/chzzk/local"
-    assert config.bronze_path == "gs://bucket/chzzk/local/bronze"
-    assert config.dead_letter_path == "gs://bucket/chzzk/local/dead_letter"
-    assert config.checkpoint_path == "gs://bucket/chzzk/local/checkpoint"
+    assert config.bucket_uri == "/data/bucket/chzzk/local"
+    assert config.bronze_path == "/data/bucket/chzzk/local/bronze"
+    assert config.dead_letter_path == "/data/bucket/chzzk/local/dead_letter"
+    assert config.checkpoint_path == "/data/bucket/chzzk/local/checkpoint"
 
 
 def test_load_job_config_still_accepts_explicit_paths(tmp_path):
@@ -127,8 +124,8 @@ def test_load_job_config_still_accepts_explicit_paths(tmp_path):
                 "app.kafka.bootstrap.servers=localhost:9092",
                 "app.kafka.topic=chzzk.events.raw",
                 "app.kafka.startingOffsets=latest",
-                "app.bronze.path=gs://bucket/chzzk/custom/bronze",
-                "app.checkpoint.path=gs://bucket/chzzk/custom/checkpoint",
+                "app.bronze.path=/data/bucket/chzzk/custom/bronze",
+                "app.checkpoint.path=/data/bucket/chzzk/custom/checkpoint",
             ]
         ),
         encoding="utf-8",
@@ -137,6 +134,6 @@ def test_load_job_config_still_accepts_explicit_paths(tmp_path):
     config = load_job_config(properties_file)
 
     assert config.bucket_uri is None
-    assert config.bronze_path == "gs://bucket/chzzk/custom/bronze"
-    assert config.dead_letter_path == "gs://bucket/chzzk/custom/dead_letter"
-    assert config.checkpoint_path == "gs://bucket/chzzk/custom/checkpoint"
+    assert config.bronze_path == "/data/bucket/chzzk/custom/bronze"
+    assert config.dead_letter_path == "/data/bucket/chzzk/custom/dead_letter"
+    assert config.checkpoint_path == "/data/bucket/chzzk/custom/checkpoint"

@@ -25,8 +25,6 @@ from collector.control import (
 )
 from collector.metrics import CONTENT_TYPE_LATEST, metrics
 from collector.publisher import build_default_raw_publisher
-from collector.redis.cache import build_json_cache
-from collector.redis.keys import DASHBOARD_REALTIME_TTL_SECONDS, dashboard_realtime_key
 from collector.runtime import connect_to_chzzk, print_stats_periodically
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -81,12 +79,6 @@ def build_app(
                     await resolved_raw_publisher.stop()
                 except Exception as exc:
                     cleanup_errors.append(exc)
-            redis_cache = getattr(app_instance.state, "redis_cache", None)
-            if redis_cache is not None and hasattr(redis_cache, "close"):
-                try:
-                    await redis_cache.close()
-                except Exception:
-                    logger.warning("redis cache close failed", exc_info=True)
             if cleanup_errors and sys.exc_info()[1] is None:
                 raise cleanup_errors[0]
 
@@ -98,7 +90,6 @@ def build_app(
     app.state.live_status_client = resolved_live_status_client
     app.state.raw_publisher = resolved_raw_publisher
     app.state.coordinator = coordinator
-    app.state.redis_cache = build_json_cache(resolved_settings)
     app.state.start_background_tasks = start_background_tasks
     app.state.stats_task = None
     app.state.raw_publisher_started = False
@@ -250,17 +241,10 @@ def build_app(
         )
 
     @app.get("/dashboard/api/state")
-    async def dashboard_state(request: Request, window: str = "current"):
-        async def load_state():
-            state = await request.app.state.coordinator.dashboard_state()
-            state["refresh_seconds"] = request.app.state.settings.dashboard_refresh_seconds
-            return state
-
-        return await request.app.state.redis_cache.get_or_set_json_cache(
-            dashboard_realtime_key(window=window),
-            DASHBOARD_REALTIME_TTL_SECONDS,
-            load_state,
-        )
+    async def dashboard_state(request: Request):
+        state = await request.app.state.coordinator.dashboard_state()
+        state["refresh_seconds"] = request.app.state.settings.dashboard_refresh_seconds
+        return state
 
     return app
 

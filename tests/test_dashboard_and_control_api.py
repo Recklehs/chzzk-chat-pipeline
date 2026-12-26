@@ -86,21 +86,9 @@ class FailingRawPublisher(FakeRawPublisher):
         raise RuntimeError("kafka unavailable")
 
 
-class RecordingJsonCache:
-    def __init__(self):
-        self.calls = []
-
-    async def get_or_set_json_cache(self, key, ttl_seconds, loader):
-        self.calls.append((key, ttl_seconds))
-        return await loader()
-
-
 def make_settings(collector, tmp_path):
     return collector.AppSettings(
-        event_bus_backend="pubsub",
         kafka_bootstrap_servers="localhost:9092",
-        pubsub_project_id="demo-project",
-        pubsub_raw_topic="raw-topic",
         chzzk_api_base_url="https://api.example.com",
         chzzk_api_timeout_seconds=5,
         chzzk_live_poll_seconds=15,
@@ -237,6 +225,7 @@ def test_channel_registration_toggle_and_dashboard_state(tmp_path):
         state_response = client.get("/dashboard/api/state")
         assert state_response.status_code == 200
         state = state_response.json()
+        assert state["refresh_seconds"] == 5
         assert state["summary"]["registered_channel_count"] == 1
         assert state["summary"]["monitoring_channel_count"] == 1
         assert state["channels"][0]["channel_id"] == "channel-open"
@@ -253,29 +242,6 @@ def test_channel_registration_toggle_and_dashboard_state(tmp_path):
         disabled_channels = client.get("/channels").json()
         assert disabled_channels["channels"][0]["enabled"] is False
         assert disabled_channels["channels"][0]["monitoring_status"] == "disabled"
-
-
-def test_dashboard_state_uses_realtime_redis_cache_key(tmp_path):
-    collector = load_collector_module()
-    live_client = FakeLiveStatusClient({})
-    monitor_factory = FakeMonitorTaskFactory()
-    settings = make_settings(collector, tmp_path)
-    app = collector.create_app(
-        settings=settings,
-        live_status_client=live_client,
-        monitor_task_factory=monitor_factory,
-        start_background_tasks=False,
-        raw_publisher=FakeRawPublisher(),
-    )
-    cache = RecordingJsonCache()
-    app.state.redis_cache = cache
-
-    with TestClient(app) as client:
-        response = client.get("/dashboard/api/state", params={"window": "60s"})
-
-    assert response.status_code == 200
-    assert cache.calls == [("chat:dashboard:realtime:window=60s", 10)]
-    assert response.json()["refresh_seconds"] == 5
 
 
 def test_monitoring_session_waits_for_connection_success(tmp_path):

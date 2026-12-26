@@ -19,10 +19,6 @@ DEFAULT_APP_NAME = "chzzk-kafka-raw-to-bronze"
 DEFAULT_OUTPUT_PATH = "data/output/frames/bronze"
 DEFAULT_DEAD_LETTER_PATH = "data/output/frames/dead_letter"
 DEFAULT_CHECKPOINT_PATH = "data/output/frames/checkpoint"
-GCS_CONNECTOR_PACKAGE = "com.google.cloud.bigdataoss:gcs-connector:4.0.1:shaded"
-GCS_FILESYSTEM_IMPL = "com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystem"
-GCS_ABSTRACT_FILESYSTEM_IMPL = "com.google.cloud.hadoop.fs.gcs.GoogleHadoopFS"
-GCS_AUTH_TYPE_APPLICATION_DEFAULT = "APPLICATION_DEFAULT"
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
@@ -40,17 +36,10 @@ class RuntimeSettings:
     output_path: str = DEFAULT_OUTPUT_PATH
     dead_letter_path: str = DEFAULT_DEAD_LETTER_PATH
     checkpoint_path: str = DEFAULT_CHECKPOINT_PATH
-    google_application_credentials: str | None = None
     processing_time: str = "30 seconds"
     auto_compact_min_num_files: int = 4
     auto_compact_max_file_size_bytes: int = 16 * 1024 * 1024
     spark_properties: dict[str, str] = field(default_factory=dict)
-
-    def uses_gcs(self) -> bool:
-        return any(
-            path.startswith("gs://")
-            for path in (self.output_path, self.dead_letter_path, self.checkpoint_path)
-        )
 
 
 def _get_first_env(*names: str) -> str | None:
@@ -62,7 +51,7 @@ def _get_first_env(*names: str) -> str | None:
 
 
 def _resolve_storage_paths_from_env() -> tuple[str, str, str]:
-    bucket_uri = _get_first_env("SPARK_BUCKET_URI", "GCS_BUCKET_URI")
+    bucket_uri = _get_first_env("SPARK_BUCKET_URI")
     explicit_output_path = _get_first_env("SPARK_BRONZE_OUTPUT_PATH", "BRONZE_OUTPUT_PATH")
     explicit_dead_letter_path = _get_first_env("SPARK_BRONZE_DEAD_LETTER_PATH", "DEAD_LETTER_PATH")
     explicit_checkpoint_path = _get_first_env("SPARK_BRONZE_CHECKPOINT_PATH", "CHECKPOINT_PATH")
@@ -75,11 +64,11 @@ def _resolve_storage_paths_from_env() -> tuple[str, str, str]:
 
     if output_path is None:
         raise RuntimeError(
-            "SPARK_BUCKET_URI or GCS_BUCKET_URI or SPARK_BRONZE_OUTPUT_PATH or BRONZE_OUTPUT_PATH is required."
+            "SPARK_BUCKET_URI or SPARK_BRONZE_OUTPUT_PATH or BRONZE_OUTPUT_PATH is required."
         )
     if checkpoint_path is None:
         raise RuntimeError(
-            "SPARK_BUCKET_URI or GCS_BUCKET_URI or SPARK_BRONZE_CHECKPOINT_PATH or CHECKPOINT_PATH is required."
+            "SPARK_BUCKET_URI or SPARK_BRONZE_CHECKPOINT_PATH or CHECKPOINT_PATH is required."
         )
     if dead_letter_path is None:
         dead_letter_path = derive_dead_letter_path(output_path)
@@ -97,7 +86,6 @@ def _load_runtime_settings_from_properties(properties_path: str | Path) -> Runti
         output_path=job_config.bronze_path,
         dead_letter_path=job_config.dead_letter_path,
         checkpoint_path=job_config.checkpoint_path,
-        google_application_credentials=os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"),
         processing_time=job_config.spark_properties.get("spark.streaming.trigger.interval", "30 seconds"),
         spark_properties=job_config.spark_properties,
     )
@@ -123,7 +111,6 @@ def load_runtime_settings(argv: list[str] | None = None) -> RuntimeSettings:
         output_path=output_path,
         dead_letter_path=dead_letter_path,
         checkpoint_path=checkpoint_path,
-        google_application_credentials=os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"),
         processing_time=os.environ.get("SPARK_BRONZE_PROCESSING_TIME", "30 seconds"),
     )
 
@@ -151,19 +138,6 @@ def create_spark_session(settings: RuntimeSettings | None = None, *, kafka: bool
         .config("spark.databricks.delta.optimizeWrite.enabled", "true")
     )
     extra_packages = [f"org.apache.spark:spark-sql-kafka-0-10_2.13:{pyspark.__version__}"] if kafka else []
-
-    if resolved_settings.uses_gcs():
-        builder = (
-            builder.config("spark.hadoop.fs.gs.impl", GCS_FILESYSTEM_IMPL)
-            .config("spark.hadoop.fs.AbstractFileSystem.gs.impl", GCS_ABSTRACT_FILESYSTEM_IMPL)
-            .config("spark.hadoop.fs.gs.auth.type", GCS_AUTH_TYPE_APPLICATION_DEFAULT)
-        )
-        if resolved_settings.google_application_credentials:
-            builder = builder.config(
-                "spark.executorEnv.GOOGLE_APPLICATION_CREDENTIALS",
-                resolved_settings.google_application_credentials,
-            )
-        extra_packages.append(GCS_CONNECTOR_PACKAGE)
 
     spark = configure_spark_with_delta_pip(builder, extra_packages=extra_packages).getOrCreate()
     spark.sparkContext.setLogLevel("WARN")

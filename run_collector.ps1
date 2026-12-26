@@ -21,14 +21,6 @@ if ($LASTEXITCODE -ne 0) {
 
 $runtime = $runtimeJson | ConvertFrom-Json
 
-if ($runtime.app_env -eq "test" -and $runtime.event_bus_backend -eq "pubsub") {
-    Write-Host "[INFO] test 프로필 Pub/Sub raw topic 확인"
-    & $venvPython -m collector.pubsub.bootstrap_pubsub_raw_topic
-    if ($LASTEXITCODE -ne 0) {
-        exit $LASTEXITCODE
-    }
-}
-
 $resolvedHost = if ($PSBoundParameters.ContainsKey("HostAddress")) { $HostAddress } else { $runtime.host }
 $resolvedPort = if ($PSBoundParameters.ContainsKey("Port")) { $Port } else { [int]$runtime.port }
 
