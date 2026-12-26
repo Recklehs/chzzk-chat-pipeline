@@ -12,6 +12,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
+import logging
 from pathlib import Path
 import re
 import signal
@@ -26,6 +27,8 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from observability.logs import configure_logging, fields, get_logger
+from observability.stage import StageMonitor
 from pipeline.config import parse_properties_file
 
 KST = ZoneInfo('Asia/Seoul')
@@ -392,6 +395,8 @@ def gold_lock(settings):
 
 def main(argv=None):
     settings = load_settings(argv)
+    configure_logging('gold', console_level=logging.WARNING)
+    log = get_logger('gold')
     args = (settings.silver.output_path, settings.gold_path, settings.control_db)
     with gold_lock(settings):
         con = connect()
@@ -401,13 +406,22 @@ def main(argv=None):
         stop = threading.Event()
         previous = {sig: signal.signal(sig, lambda *_: stop.set()) for sig in (signal.SIGINT, signal.SIGTERM)}
         try:
+            monitor = StageMonitor('gold', settings.processing_time, settings.silver.runtime.metrics_host)
             print('GOLD_READY', flush=True)
             interval = seconds(settings.processing_time)
             # One loop covers both new Silver rows and ongoing or just-ended sessions that receive none.
             while not stop.is_set():
                 started = time.monotonic()
-                print('[gold] ' + json.dumps(refresh(con, *args)), flush=True)
+                manifest = refresh(con, *args)
+                print('[gold] ' + json.dumps(manifest), flush=True)
+                duration = time.monotonic() - started
+                monitor.succeeded(duration)
+                log.info('refresh completed', extra=fields(duration_seconds=round(duration, 3), mode=manifest['mode'],
+                                                           silver_versions=manifest['silver_versions']))
                 stop.wait(max(0.0, interval - (time.monotonic() - started)))
+        except Exception:
+            log.critical('Gold stopped', exc_info=True)
+            raise
         finally:
             for sig, handler in previous.items():
                 signal.signal(sig, handler)

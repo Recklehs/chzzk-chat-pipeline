@@ -1,3 +1,4 @@
+import logging
 import os
 import signal
 import sys
@@ -24,6 +25,8 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from observability.logs import configure_logging, get_logger
+from observability.stage import StageMonitor
 from pipeline.config import derive_dead_letter_path, derive_storage_paths, load_job_config, resolve_properties_path
 
 
@@ -40,6 +43,7 @@ class RuntimeSettings:
     auto_compact_min_num_files: int = 4
     auto_compact_max_file_size_bytes: int = 16 * 1024 * 1024
     spark_properties: dict[str, str] = field(default_factory=dict)
+    metrics_host: str | None = None  # empty: no /metrics endpoint
 
 
 def _get_first_env(*names: str) -> str | None:
@@ -88,6 +92,7 @@ def _load_runtime_settings_from_properties(properties_path: str | Path) -> Runti
         checkpoint_path=job_config.checkpoint_path,
         processing_time=job_config.spark_properties.get("spark.streaming.trigger.interval", "30 seconds"),
         spark_properties=job_config.spark_properties,
+        metrics_host=job_config.app_properties.get("app.metrics.host") or None,
     )
 
 
@@ -202,7 +207,7 @@ def build_stop_runtime(query, spark):
     return stop_runtime
 
 
-def wait_for_query_termination(query, shutdown_requested):
+def wait_for_query_termination(query, shutdown_requested, monitor=None):
     while True:
         if shutdown_requested["value"]:
             return False
@@ -215,6 +220,8 @@ def wait_for_query_termination(query, shutdown_requested):
             raise
         if terminated:
             return True
+        if monitor is not None:
+            monitor.poll(query)
 
 
 def main(argv: list[str] | None = None):
@@ -222,13 +229,20 @@ def main(argv: list[str] | None = None):
     spark = None
     stop_runtime = None
     shutdown_requested = None
+    configure_logging("bronze", console_level=logging.WARNING)
     try:
         spark = create_spark_session(settings)
         query = create_streaming_query(spark, settings)
         stop_runtime = build_stop_runtime(query, spark)
         shutdown_requested = install_signal_handlers()
         print(READY_LINE, flush=True)
-        wait_for_query_termination(query, shutdown_requested)
+        wait_for_query_termination(query, shutdown_requested,
+                                   StageMonitor("bronze", settings.processing_time, settings.metrics_host))
+    except Exception:
+        # Stopping the JVM first makes the Python side fail too; that is not an incident.
+        if shutdown_requested is None or not shutdown_requested["value"]:
+            get_logger("bronze").critical("Bronze stopped", exc_info=True)
+        raise
     finally:
         if stop_runtime is not None:
             if shutdown_requested is not None and shutdown_requested["value"]:
