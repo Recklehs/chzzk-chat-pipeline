@@ -251,7 +251,7 @@ async def receive_messages(
         except json.JSONDecodeError:
             metrics.increment("chzzk_events_dropped_total", reason="json_decode")
             # The frame itself can hold chat text and user ids, so only its size goes to the log.
-            log.exception("메시지 JSON 파싱 실패", extra=fields(**who["fields"], payload_bytes=len(message)))
+            log.exception("메시지 JSON 파싱 실패", extra=fields(**who["fields"], payload_bytes=len(raw_payload)))
         except asyncio.CancelledError:
             raise
 

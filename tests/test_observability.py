@@ -1,9 +1,12 @@
+import asyncio
 import json
 import logging
 
 import pytest
+from websockets.exceptions import ConnectionClosedOK
 
 from collector.metrics import CollectorMetrics, metrics
+from collector.runtime import CmdCounter, receive_messages
 from observability.logs import ROOT_LOGGER, configure_logging, fields, get_logger
 from observability.stage import StageMonitor, offset_span
 
@@ -37,6 +40,27 @@ def test_error_log_line_names_time_stage_channel_and_code_location(tmp_path, mon
     assert line['channel_id'] == 'abc' and 'batch_id' not in line
     assert line['error_type'] == 'ConnectionError' and line['error'] == 'broker down'
     assert 'test_observability.py' in line['traceback']
+
+
+def test_unparsable_frame_logs_its_byte_size_but_never_its_text(tmp_path, monkeypatch):
+    monkeypatch.setenv('LOG_DIR', str(tmp_path))
+    configure_logging('collector')
+    frame = '{"cmd": 93101, "msg": "비밀 채팅"'
+
+    class Socket:
+        frames = [frame]
+
+        async def recv(self):
+            if self.frames:
+                return self.frames.pop()
+            raise ConnectionClosedOK(None, None)
+
+    asyncio.run(receive_messages(Socket(), 'channel-1', 'streamer', CmdCounter(), {'value': 0.0}, object()))
+
+    text = (tmp_path / 'collector.log').read_text()
+    failure = next(line for line in map(json.loads, text.splitlines()) if 'payload_bytes' in line)
+    assert '비밀' not in text and failure['channel_id'] == 'channel-1'
+    assert failure['payload_bytes'] == len(frame.encode())
 
 
 def test_unwritable_log_dir_does_not_stop_the_service(tmp_path, monkeypatch):
