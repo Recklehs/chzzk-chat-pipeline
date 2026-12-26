@@ -416,8 +416,8 @@ def main(argv=None):
                 print('[gold] ' + json.dumps(manifest), flush=True)
                 duration = time.monotonic() - started
                 monitor.succeeded(duration)
-                log.info('refresh completed', extra=fields(duration_seconds=round(duration, 3), mode=manifest['mode'],
-                                                           silver_versions=manifest['silver_versions']))
+                log.info('refresh completed', extra=fields(duration_seconds=round(duration, 3), mode=manifest.get('mode'),
+                                                           silver_versions=manifest.get('silver_versions')))
                 stop.wait(max(0.0, interval - (time.monotonic() - started)))
         except Exception:
             log.critical('Gold stopped', exc_info=True)

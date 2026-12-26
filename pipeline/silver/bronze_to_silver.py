@@ -96,7 +96,7 @@ def process_batch(batch, batch_id, settings, monitor=None):
         log.exception('batch failed', extra=fields(batch_id=batch_id))
         raise
     if monitor is not None:
-        monitor.frames(totals['frames'])
+        monitor.frames(totals.get('frames', 0))
     log.info('batch written', extra=fields(batch_id=batch_id, **totals))
 
 

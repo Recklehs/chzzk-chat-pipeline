@@ -5,7 +5,7 @@ import pytest
 
 from collector.metrics import CollectorMetrics, metrics
 from observability.logs import ROOT_LOGGER, configure_logging, fields, get_logger
-from observability.stage import StageMonitor
+from observability.stage import StageMonitor, offset_span
 
 
 @pytest.fixture(autouse=True)
@@ -83,6 +83,13 @@ def test_bronze_counts_offsets_that_never_arrived_once_per_batch():
     assert metrics.counter_total('chzzk_stage_frames_total') == 8
     assert gauge('chzzk_stage_last_duration_seconds', 'bronze') == 2.5
     assert gauge('chzzk_stage_interval_seconds', 'bronze') == 5
+
+
+def test_missing_offsets_are_summed_over_partitions_and_a_new_partition_is_skipped():
+    start, end = {'t': {'0': 100, '1': 40}}, {'t': {'0': 110, '1': 45, '2': 7}}
+    assert offset_span({'startOffset': start, 'endOffset': end}) == 15
+    StageMonitor('bronze', '5 seconds').poll(Query(progress(12, {'t': {'0': 100, '1': 40}}, {'t': {'0': 110, '1': 45}})))
+    assert metrics.counter_total('chzzk_bronze_missing_offsets_total') == 3
 
 
 def test_batches_finished_between_polls_are_all_counted():

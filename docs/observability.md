@@ -41,6 +41,8 @@ LOG_DIR/<단계>.log ─────────┴→ Alloy ──→ Prometheu
 | `chzzk_stage_frames_total` | 단계별 처리 프레임 수 | 같은 구간의 Bronze와 Silver가 같아야 한다 |
 | `chzzk_connect_failures_total` | 채널 정보·토큰을 못 받아 연결하지 못한 횟수 | 늘면 치지직 API 확인 |
 
+빠진 번호는 Collector가 Kafka 트랜잭션을 쓰지 않고 토픽을 압축(compaction)하지 않는다는 전제로 센다. 둘 중 하나를 켜면 유실이 없어도 번호가 비어 이 값이 늘어난다. 처음 읽는 파티션은 시작 번호가 없어 그 배치에서는 세지 않는다.
+
 치지직과 연결이 끊긴 동안, 또는 Kafka 전송이 막힌 동안 지나간 프레임은 받은 적이 없어 셀 수 없다.
 
 ## 로그

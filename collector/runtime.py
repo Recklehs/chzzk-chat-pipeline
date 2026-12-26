@@ -344,9 +344,9 @@ async def connect_to_chzzk(
                             task.cancel()
                         await asyncio.gather(*tasks, return_exceptions=True)
 
-            except websockets.ConnectionClosed:
+            except websockets.ConnectionClosed as exc:
                 metrics.increment("chzzk_ws_reconnects_total", reason="connection_closed")
-                log.exception("WebSocket 연결 종료", extra=who)
+                log.warning("WebSocket 연결 종료: %s", exc, extra=who)
             except InactivityTimeoutError as exc:
                 log.info("비활성 시간 초과로 인해 재연결 중단. (%s)", exc, extra=who)
                 break
