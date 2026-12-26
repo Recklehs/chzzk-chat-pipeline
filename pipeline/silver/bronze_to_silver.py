@@ -3,6 +3,7 @@ import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 import json
+import logging
 from pathlib import Path
 import signal
 import sys
@@ -11,10 +12,15 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from observability.logs import configure_logging, fields, get_logger
+from observability.stage import StageMonitor
 from pipeline.config import parse_properties_file
 from pipeline.bronze.kafka_raw_to_bronze import RuntimeSettings, create_spark_session, load_runtime_settings
 from pipeline.silver.parser import PARSER_VERSION
 from pipeline.silver.native import write_batch
+
+
+log = get_logger('silver')
 
 
 @dataclass(frozen=True)
@@ -83,16 +89,28 @@ def writer_lock(settings):
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def create_query(spark, settings):
+def process_batch(batch, batch_id, settings, monitor=None):
+    try:
+        totals = write_batch(batch, batch_id, settings.output_path, settings.bronze_path)
+    except Exception:
+        log.exception('batch failed', extra=fields(batch_id=batch_id))
+        raise
+    if monitor is not None:
+        monitor.frames(totals.get('frames', 0))
+    log.info('batch written', extra=fields(batch_id=batch_id, **totals))
+
+
+def create_query(spark, settings, monitor=None):
     frames = spark.readStream.format('delta').load(settings.bronze_path)
     writer = (frames.writeStream.option('checkpointLocation', settings.checkpoint_path)
-              .foreachBatch(lambda batch, batch_id: write_batch(batch, batch_id, settings.output_path, settings.bronze_path)))
+              .foreachBatch(lambda batch, batch_id: process_batch(batch, batch_id, settings, monitor)))
     writer = writer.trigger(availableNow=True) if settings.available_now else writer.trigger(processingTime=settings.runtime.processing_time)
     return writer.start()
 
 
 def main(argv=None):
     settings = load_settings(argv)
+    configure_logging('silver', console_level=logging.WARNING)
     stopped = False
     def request_stop(_signum, _frame):
         nonlocal stopped
@@ -102,10 +120,15 @@ def main(argv=None):
         query = None
         previous = {sig: signal.signal(sig, request_stop) for sig in (signal.SIGINT, signal.SIGTERM)}
         try:
-            query = create_query(spark, settings)
+            monitor = StageMonitor('silver', settings.runtime.processing_time, settings.runtime.metrics_host)
+            query = create_query(spark, settings, monitor)
             print('SPARK_SILVER_READY', flush=True)
             while not stopped and not query.awaitTermination(1):
-                pass
+                monitor.poll(query)
+        except Exception:
+            if not stopped:  # stopping the JVM first makes the Python side fail too
+                log.critical('Silver stopped', exc_info=True)
+            raise
         finally:
             try:
                 if query is not None:

@@ -10,6 +10,9 @@ import websockets
 
 from collector.control import CmdCounter, LiveStatusClient
 from collector.metrics import metrics
+from observability.logs import fields, get_logger
+
+log = get_logger("collector")
 
 
 class InactivityTimeoutError(Exception):
@@ -28,7 +31,7 @@ async def get_access_token(cid: str, timeout_seconds: float):
         response = requests.get(url, headers=headers, timeout=timeout_seconds).json()
         if response["code"] == 200:
             return response["content"]["accessToken"]
-        print(f"[{cid}] 오류: access-token API 호출 실패 (코드: {response['code']})")
+        log.error("access-token API 호출 실패", extra=fields(cid=cid, code=response["code"]))
         return None
 
     try:
@@ -36,9 +39,9 @@ async def get_access_token(cid: str, timeout_seconds: float):
             token = await asyncio.to_thread(_request_token)
         metrics.increment("chzzk_access_token_requests_total", result="success" if token else "empty")
         return token
-    except Exception as exc:
+    except Exception:
         metrics.increment("chzzk_access_token_requests_total", result="failure")
-        print(f"[{cid}] 오류: {exc}")
+        log.exception("access-token 요청 오류", extra=fields(cid=cid))
         return None
 
 
@@ -93,8 +96,8 @@ def handle_batch_message(data, channel_id: str, streamer_nickname: str) -> list[
                     "payload": full_item_data,
                 }
             )
-    except Exception as exc:
-        print(f"[ERROR] handle_batch_message 오류: {exc}")
+    except Exception:
+        log.exception("handle_batch_message 오류", extra=fields(channel_id=channel_id, cmd=source_cmd))
 
     return records
 
@@ -134,10 +137,10 @@ async def send_ping(ws):
             await asyncio.sleep(20)
             await ws.send(json.dumps(ping_payload))
         except websockets.ConnectionClosed:
-            print("[INFO] PING 전송 실패. 연결이 끊겼습니다.")
+            log.info("PING 전송 실패. 연결이 끊겼습니다.")
             break
-        except Exception as exc:
-            print(f"[ERROR] PING 전송 중 오류: {exc}")
+        except Exception:
+            log.exception("PING 전송 중 오류")
             break
 
 
@@ -162,13 +165,15 @@ async def check_inactivity(last_chat_time: dict, streamer_nickname: str):
         timeout_sec, timeout_str = timeout_levels[current_level]
         if inactive_duration >= timeout_sec:
             if current_level == 3:
-                print(f"\n[WARN] [{streamer_nickname}] {timeout_str} (총 9분) 동안 채팅 메시지 없음. 모니터링을 종료합니다.")
+                log.warning("%s 동안 채팅 메시지 없음. 모니터링을 종료합니다.", timeout_str,
+                            extra=fields(streamer=streamer_nickname))
                 raise InactivityTimeoutError(f"{timeout_str} inactivity timeout")
 
-            print(f"\n[INFO] [{streamer_nickname}] {timeout_str} 동안 채팅 메시지 없음. (다음 단계: {timeout_levels[current_level + 1][1]})")
+            log.info("%s 동안 채팅 메시지 없음. (다음 단계: %s)", timeout_str, timeout_levels[current_level + 1][1],
+                     extra=fields(streamer=streamer_nickname))
             current_level += 1
         elif inactive_duration < 120 and current_level > 1:
-            print(f"\n[INFO] [{streamer_nickname}] 채팅 메시지 수신됨. 비활성 타이머가 초기화됩니다.")
+            log.info("채팅 메시지 수신됨. 비활성 타이머가 초기화됩니다.", extra=fields(streamer=streamer_nickname))
             current_level = 1
 
 
@@ -185,6 +190,9 @@ async def receive_messages(
     if raw_publisher is None:
         raise RuntimeError("Kafka raw publisher is required")
 
+    who = fields(channel_id=channel_id, streamer=streamer_nickname)
+    # Prometheus sees no increase when a counter first appears at 1, so failures start out visible at 0.
+    metrics.increment("chzzk_raw_publish_failures_total", 0, backend=getattr(raw_publisher, "metrics_backend", "unknown"))
     while True:
         message = ""
         try:
@@ -217,6 +225,8 @@ async def receive_messages(
                     await raw_publisher.publish(channel_id, data, raw_payload=raw_payload)
             except Exception:
                 metrics.increment("chzzk_raw_publish_failures_total", backend=backend)
+                log.exception("프레임 발행 실패, 이 프레임은 유실됨",
+                              extra=fields(**who["fields"], cmd=cmd, payload_bytes=len(raw_payload)))
                 raise
             metrics.increment("chzzk_raw_publish_success_total", backend=backend)
             metrics.observe("chzzk_ws_to_publish_ack_seconds", time.perf_counter() - frame_started_at, backend=backend)
@@ -236,15 +246,13 @@ async def receive_messages(
                 await counter.note_channel_activity(channel_id, observed_at)
 
         except websockets.ConnectionClosed:
-            print("[INFO] 수신 루프(recv)에서 연결 종료 감지.")
+            log.info("수신 루프(recv)에서 연결 종료 감지.", extra=who)
             break
         except json.JSONDecodeError:
             metrics.increment("chzzk_events_dropped_total", reason="json_decode")
-            print(f"[ERROR] 메시지 JSON 파싱 실패: {message}")
+            # The frame itself can hold chat text and user ids, so only its size goes to the log.
+            log.exception("메시지 JSON 파싱 실패", extra=fields(**who["fields"], payload_bytes=len(raw_payload)))
         except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            print(f"[ERROR] 메시지 처리 중 오류: {exc}")
             raise
 
 
@@ -264,28 +272,33 @@ async def connect_to_chzzk(
         raise RuntimeError("Kafka raw publisher is required")
 
     timeout_seconds = live_status_client.timeout_seconds if live_status_client else 10
+    for reason in ("connection_closed", "error"):
+        metrics.increment("chzzk_ws_reconnects_total", 0, reason=reason)
+    who = fields(channel_id=channel_id, streamer=streamer_nickname)
 
     try:
         while True:
             try:
-                print(f"[INFO] [{streamer_nickname}] 채널 정보 조회 중...")
+                log.info("채널 정보 조회 중...", extra=who)
                 snapshot = await live_status_client.fetch(channel_id) if live_status_client else None
                 cid = snapshot.chat_channel_id if snapshot else None
 
                 if not cid:
-                    print(f"[{streamer_nickname}] cid 획득 실패. 30초 후 재시도...")
+                    metrics.increment("chzzk_connect_failures_total", reason="cid")
+                    log.warning("cid 획득 실패. 30초 후 재시도...", extra=who)
                     await asyncio.sleep(30)
                     continue
 
                 acc_tkn = await get_access_token(cid, timeout_seconds=timeout_seconds)
                 if not acc_tkn:
-                    print(f"[{streamer_nickname}] accessToken 획득 실패. 30초 후 재시도...")
+                    metrics.increment("chzzk_connect_failures_total", reason="access_token")
+                    log.warning("accessToken 획득 실패. 30초 후 재시도...", extra=who)
                     await asyncio.sleep(30)
                     continue
 
                 last_chat_time = {"value": time.time()}
 
-                print(f"[INFO] [{streamer_nickname}] 채널에 연결 시도 중... (CID: {cid})")
+                log.info("채널에 연결 시도 중...", extra=fields(**who["fields"], cid=cid))
 
                 url = "wss://kr-ss2.chat.naver.com/chat"
                 headers = {
@@ -294,7 +307,7 @@ async def connect_to_chzzk(
                 }
 
                 async with websockets.connect(url, additional_headers=headers) as ws:
-                    print(f"[INFO] [{streamer_nickname}] WebSocket 연결 성공")
+                    log.info("WebSocket 연결 성공", extra=who)
                     auth_payload = {
                         "ver": "3",
                         "cmd": 100,
@@ -309,7 +322,7 @@ async def connect_to_chzzk(
                         "tid": 1,
                     }
                     await ws.send(json.dumps(auth_payload))
-                    print(f"[{streamer_nickname}] 인증 요청 전송")
+                    log.info("인증 요청 전송", extra=who)
 
                     tasks = [
                         asyncio.create_task(coro)
@@ -333,21 +346,21 @@ async def connect_to_chzzk(
 
             except websockets.ConnectionClosed as exc:
                 metrics.increment("chzzk_ws_reconnects_total", reason="connection_closed")
-                print(f"[ERROR] [{streamer_nickname}] WebSocket 연결 종료: {exc}")
+                log.warning("WebSocket 연결 종료: %s", exc, extra=who)
             except InactivityTimeoutError as exc:
-                print(f"[INFO] [{streamer_nickname}] 비활성 시간 초과로 인해 재연결 중단. ({exc})")
+                log.info("비활성 시간 초과로 인해 재연결 중단. (%s)", exc, extra=who)
                 break
             except Exception as exc:
                 if isinstance(exc, asyncio.CancelledError):
                     raise
                 metrics.increment("chzzk_ws_reconnects_total", reason="error")
-                print(f"[ERROR] [{streamer_nickname}] 예기치 않은 오류 발생: {exc}")
+                log.exception("예기치 않은 오류 발생", extra=who)
 
-            print(f"[{streamer_nickname}] 연결이 끊겼습니다. 5초 후 재접속을 시도합니다...")
+            log.info("연결이 끊겼습니다. 5초 후 재접속을 시도합니다...", extra=who)
             await asyncio.sleep(5)
 
     except asyncio.CancelledError:
-        print(f"[INFO] [{streamer_nickname}] 모니터링이 중지되었습니다.")
+        log.info("모니터링이 중지되었습니다.", extra=who)
         raise
-    except Exception as exc:
-        print(f"[FATAL] [{streamer_nickname}] 태스크 완전 종료: {exc}")
+    except Exception:
+        log.critical("태스크 완전 종료", exc_info=True, extra=who)
