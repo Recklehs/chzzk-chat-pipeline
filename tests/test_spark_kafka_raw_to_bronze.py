@@ -21,7 +21,7 @@ def test_runtime_settings_use_external_kafka_env(monkeypatch):
     monkeypatch.delenv("DEAD_LETTER_PATH", raising=False)
     monkeypatch.delenv("SPARK_BRONZE_CHECKPOINT_PATH", raising=False)
     monkeypatch.delenv("CHECKPOINT_PATH", raising=False)
-    monkeypatch.setenv("GCS_BUCKET_URI", "gs://bucket/chzzk/local")
+    monkeypatch.setenv("SPARK_BUCKET_URI", "/data/bucket/chzzk/local")
     monkeypatch.setenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
     monkeypatch.setenv("KAFKA_TOPIC", "custom.topic")
     monkeypatch.setenv("KAFKA_STARTING_OFFSETS", "earliest")
@@ -33,15 +33,14 @@ def test_runtime_settings_use_external_kafka_env(monkeypatch):
     assert settings.kafka_bootstrap_servers == "kafka:9092"
     assert settings.kafka_topic == "custom.topic"
     assert settings.kafka_starting_offsets == "earliest"
-    assert settings.output_path == "gs://bucket/chzzk/local/bronze"
-    assert settings.dead_letter_path == "gs://bucket/chzzk/local/dead_letter"
-    assert settings.checkpoint_path == "gs://bucket/chzzk/local/checkpoint"
+    assert settings.output_path == "/data/bucket/chzzk/local/bronze"
+    assert settings.dead_letter_path == "/data/bucket/chzzk/local/dead_letter"
+    assert settings.checkpoint_path == "/data/bucket/chzzk/local/checkpoint"
 
 
 def test_runtime_settings_require_output_and_checkpoint(monkeypatch):
     module = load_module()
     monkeypatch.delenv("SPARK_BUCKET_URI", raising=False)
-    monkeypatch.delenv("GCS_BUCKET_URI", raising=False)
     monkeypatch.delenv("SPARK_BRONZE_OUTPUT_PATH", raising=False)
     monkeypatch.delenv("BRONZE_OUTPUT_PATH", raising=False)
     monkeypatch.delenv("SPARK_BRONZE_CHECKPOINT_PATH", raising=False)
@@ -49,7 +48,7 @@ def test_runtime_settings_require_output_and_checkpoint(monkeypatch):
 
     with pytest.raises(
         RuntimeError,
-        match="SPARK_BUCKET_URI or GCS_BUCKET_URI or SPARK_BRONZE_OUTPUT_PATH or BRONZE_OUTPUT_PATH is required.",
+        match="SPARK_BUCKET_URI or SPARK_BRONZE_OUTPUT_PATH or BRONZE_OUTPUT_PATH is required.",
     ):
         module.load_runtime_settings()
 

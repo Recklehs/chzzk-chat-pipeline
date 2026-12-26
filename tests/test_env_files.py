@@ -29,7 +29,6 @@ def test_example_env_files_exist():
 def test_root_env_example_contains_event_bus_selector():
     env_example_text = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
 
-    assert "EVENT_BUS_BACKEND=pubsub" in env_example_text
     assert "EVENT_BUS_BACKEND=kafka" in env_example_text
 
 
@@ -39,7 +38,6 @@ def test_profile_examples_only_define_backend_connection_values():
 
     for text in (test_example_text, prod_example_text):
         assert "EVENT_BUS_BACKEND" not in text
-        assert "PUBSUB_RAW_TOPIC" in text
         assert "KAFKA_BOOTSTRAP_SERVERS" in text
         assert "KAFKA_TOPIC" in text
         assert "KAFKA_CLIENT_ID" in text

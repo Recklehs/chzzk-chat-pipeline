@@ -1,5 +1,4 @@
 param(
-    [ValidateSet("local", "dev", "prod")]
     [string]$Env = "local",
     [string[]]$AppArgs = @()
 )

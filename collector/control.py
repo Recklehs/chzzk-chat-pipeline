@@ -35,9 +35,6 @@ class AppSettings:
     kafka_producer_max_batch_size: int = 16384
     kafka_producer_compression_type: str | None = None
     collector_instance_id: str = "collector"
-    pubsub_project_id: str | None = None
-    pubsub_raw_topic: str | None = None
-    pubsub_emulator_host: str | None = None
     chzzk_api_base_url: str = "https://api.chzzk.naver.com"
     chzzk_api_timeout_seconds: float = 10
     chzzk_live_poll_seconds: float = 15
@@ -46,14 +43,6 @@ class AppSettings:
     dashboard_refresh_seconds: int = 5
     gold_dashboard_url: str | None = "http://127.0.0.1:8001"
     metrics_enabled: bool = False
-    redis_enabled: bool = False
-    redis_url: str | None = None
-    redis_host: str = "localhost"
-    redis_port: int = 6379
-    redis_db: int = 0
-    redis_password: str | None = None
-    redis_ssl: bool = False
-    redis_socket_timeout_seconds: float = 0.2
 
 
 @dataclass(frozen=True)

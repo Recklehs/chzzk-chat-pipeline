@@ -79,17 +79,10 @@ from collector.env_profiles import collect_runtime_environment
 import shlex
 
 runtime = collect_runtime_environment()
-print(f'APP_ENV_RESOLVED={shlex.quote(runtime["app_env"])}')
 print(f'HOST={shlex.quote(runtime["host"])}')
 print(f'PORT={shlex.quote(runtime["port"])}')
-print(f'EVENT_BUS_BACKEND={shlex.quote(runtime["event_bus_backend"])}')
 PY
 )"
-
-if [[ "${APP_ENV_RESOLVED}" == "test" ]] && [[ "${EVENT_BUS_BACKEND}" == "pubsub" ]]; then
-  echo "[INFO] test 프로필 Pub/Sub raw topic 확인"
-  python -m collector.pubsub.bootstrap_pubsub_raw_topic
-fi
 
 echo "[INFO] 서버 시작: http://${HOST}:${PORT}"
 exec python -m uvicorn collector.server:app --host "${HOST}" --port "${PORT}" "$@"

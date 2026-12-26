@@ -5,7 +5,7 @@
 현재 구조의 핵심은 다음과 같습니다.
 
 - `collector` 는 채널 모니터링, CHZZK 메시지 수집, raw 이벤트 발행과 HTTP 기반 채널 제어에만 집중합니다.
-- 기본 경로는 **Collector → Kafka → Bronze Delta → Silver Delta → Gold Delta**입니다. GCS 버킷이나 Google 인증 없이 실행합니다.
+- 기본 경로는 **Collector → Kafka → Bronze Delta → Silver Delta → Gold Delta**입니다.
 - Bronze와 Silver는 각각 별도 `spark-submit` 스트리밍 프로세스와 체크포인트를 사용합니다. Gold는 JVM 없이 DuckDB로 계산하는 Python 프로세스이며, 트리거마다 바뀐 분과 방송 회차만 다시 계산합니다. Gold만 DuckDB로 옮긴 이유는 [Gold DuckDB 전환 결정](docs/decisions/2026-11-08-gold-duckdb.md)에 있습니다.
 
 ## 프로젝트 구조
@@ -19,8 +19,6 @@
 ├── collector/                      # 1. 수집: 치지직 WebSocket → Kafka
 │   ├── server.py                   #    실행 진입점 (FastAPI :8000)
 │   ├── app.py, config.py, control.py, publisher.py, runtime.py, ...
-│   ├── pubsub/                     #    선택 사항인 Pub/Sub 토픽 생성·구독 도구
-│   ├── redis/                      #    대시보드 캐시
 │   └── templates/                  #    수집 현황 화면
 ├── pipeline/                       # 2. 가공: Kafka → Bronze → Silver → Gold Delta
 │   ├── bronze/
@@ -49,15 +47,9 @@
 - 등록 채널은 `data/control.db` 에 저장됩니다.
 - 활성화된 채널의 방송 상태를 주기적으로 확인합니다.
 - 방송이 `OPEN` 인 채널만 CHZZK WebSocket 에 연결합니다.
-- 기본 백엔드는 Kafka 입니다. 기존 Pub/Sub 경로는 `EVENT_BUS_BACKEND=pubsub` 로 명시했을 때만 사용합니다.
+- raw 이벤트는 Kafka로 발행합니다.
 - raw 이벤트 본문은 CHZZK WebSocket raw frame 전체를 compact JSON UTF-8 bytes 로 유지합니다.
 - 채널 제어는 FastAPI HTTP API만 사용합니다.
-
-Pub/Sub 기본 계약:
-
-- Raw topic: CHZZK WebSocket raw frame 발행
-- Raw attributes: `channel_id`
-- Raw ordering key: `channel_id`
 
 Kafka 계약:
 
@@ -77,7 +69,7 @@ Kafka 계약:
 - `ingested_at`은 Spark 처리 시각, `event_date`는 Kafka 메시지 날짜입니다. 메시지 발생 시각은 `payload_json` 안의 `msgTime`으로 보존합니다.
 - Windows PowerShell 수동 실행은 `spark-submit --properties-file ...` 경로를 사용합니다.
 - `spark.master=local[*]` 와 Delta auto compaction / optimize write 설정은 유지합니다.
-- 기본 `local.properties` 는 로컬 디스크에 저장합니다. GCS 설정은 필요하지 않습니다.
+- 기본 `local.properties` 는 로컬 디스크에 저장합니다.
 
 Bronze 컬럼:
 
@@ -170,17 +162,13 @@ APP_ENV=test
 HOST=0.0.0.0
 PORT=8000
 EVENT_BUS_BACKEND=kafka
-# EVENT_BUS_BACKEND=pubsub
 ```
 
-`APP_ENV=test` 이면 `.env.test`, `APP_ENV=prod` 이면 `.env.prod` 를 읽습니다. raw 이벤트 발행 백엔드는 루트 `.env`의 `EVENT_BUS_BACKEND=pubsub|kafka` 로 선택합니다.
+`APP_ENV=test` 이면 `.env.test`, `APP_ENV=prod` 이면 `.env.prod` 를 읽습니다. `EVENT_BUS_BACKEND`는 `kafka`만 지원하며, 비워 두어도 Kafka를 씁니다. 다른 값이면 시작할 때 오류로 멈춥니다.
 
 `.env.test` 예시:
 
 ```env
-PUBSUB_PROJECT_ID=local-project
-PUBSUB_RAW_TOPIC=chzzk-events-raw
-PUBSUB_EMULATOR_HOST=127.0.0.1:8085
 KAFKA_BOOTSTRAP_SERVERS=localhost:9092
 KAFKA_TOPIC=chzzk.events.raw
 KAFKA_CLIENT_ID=chzzk-collector
@@ -190,31 +178,17 @@ CHZZK_API_TIMEOUT_SECONDS=10
 CHZZK_LIVE_POLL_SECONDS=15
 CONTROL_DB_PATH=data/control.db
 DASHBOARD_REFRESH_SECONDS=5
-REDIS_ENABLED=false
-# REDIS_URL=redis://localhost:6379/0
-# REDIS_HOST=localhost
-# REDIS_PORT=6379
-# REDIS_DB=0
-# REDIS_PASSWORD=
-# REDIS_SSL=false
-# REDIS_SOCKET_TIMEOUT_SECONDS=0.2
 ```
 
-`.env.prod` 에서는 emulator 변수 없이 실제 GCP 프로젝트와 topic 이름을 사용합니다. macOS에서 Pub/Sub startup이 DNS 해석 단계에서 멈추면 `GRPC_DNS_RESOLVER=native` 를 `.env.prod` 에 추가하세요.
-
-대시보드 API Redis 캐시는 `REDIS_URL` 이 있거나 `REDIS_ENABLED=true` 일 때 활성화됩니다. Redis 장애나 JSON parse 실패는 API 실패로 전파하지 않고 캐시 miss로 처리합니다.
-
-Kafka를 쓰려면 `.env.test` 또는 `.env.prod` 안의 `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_TOPIC`, `KAFKA_CLIENT_ID` 값을 채운 뒤, 루트 `.env`에서 `EVENT_BUS_BACKEND=kafka` 로 바꾸면 됩니다.
+Kafka 연결은 `.env.test` 또는 `.env.prod` 안의 `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_TOPIC`, `KAFKA_CLIENT_ID` 값을 채웁니다.
 
 선택값:
 
-- `GOOGLE_APPLICATION_CREDENTIALS`
-- `GOOGLE_CLOUD_PROJECT`
-- `GCS_BUCKET_URI`
+- `SPARK_BUCKET_URI`
 - `SPARK_APP_NAME`
 - `SPARK_BRONZE_PROCESSING_TIME`
 
-`GCS_BUCKET_URI` 를 env-mode Spark에서 쓰면 아래 경로를 자동 파생합니다.
+`SPARK_BUCKET_URI` 를 env-mode Spark에서 쓰면 아래 경로를 자동 파생합니다.
 
 - `<base>/bronze`
 - `<base>/dead_letter` (이전 설정 호환용, 새 Bronze 작업은 쓰지 않음)
@@ -226,7 +200,7 @@ Kafka를 쓰려면 `.env.test` 또는 `.env.prod` 안의 `KAFKA_BOOTSTRAP_SERVER
 
 저장소 루트에서 실행합니다. Python 3.10+와 JDK 17, Docker가 필요합니다.
 
-1. 환경설정과 의존성을 준비합니다. 기존 `.env`가 있다면 `EVENT_BUS_BACKEND=kafka`로 변경하세요.
+1. 환경설정과 의존성을 준비합니다. 기존 `.env`에 `EVENT_BUS_BACKEND`가 있다면 값이 `kafka`인지 확인하세요.
 
 ```bash
 cp -n .env.example .env
@@ -333,67 +307,6 @@ launchctl kickstart gui/$(id -u)/com.chzzk.delta-vacuum         # 예약과 같�
 - 보존 기간 속성은 값이 다를 때만 바꿉니다. 속성 변경은 메타데이터 커밋이라 그 순간 실행 중인 스트림의 쓰기와 충돌할 수 있으므로, 처음 한 번은 스트림을 멈춘 상태에서 실행하는 편이 안전합니다.
 - 다른 테이블만 정리하려면 `run --table-path <경로>`를 반복해 지정합니다. 이때는 `--deleted-file-retention`, `--log-retention` 값이 적용됩니다.
 
-### 선택 사항: Pub/Sub emulator + collector
-
-로컬에서 Pub/Sub 경로를 확인하려면 아래 순서로 실행합니다.
-
-1. 예제 파일을 실제 env 파일로 복사합니다.
-
-```bash
-cp .env.example .env
-cp .env.test.example .env.test
-```
-
-2. 필요하면 `.env` 와 `.env.test` 값을 수정합니다.
-
-루트 `.env` 에서는 아래처럼 Pub/Sub를 선택합니다.
-
-```env
-EVENT_BUS_BACKEND=pubsub
-```
-
-3. emulator를 실행합니다.
-
-```bash
-gcloud beta emulators pubsub start --project=local-project --host-port=127.0.0.1:8085
-```
-
-4. 새 터미널에서 collector를 실행합니다.
-
-```bash
-./run_server.sh
-```
-
-`APP_ENV=test` 이고 `EVENT_BUS_BACKEND=pubsub` 이면 `run_server.sh` 가 collector 시작 전에 raw topic 생성 스크립트를 자동 실행합니다. topic이 이미 있어도 그대로 진행합니다.
-
-대시보드:
-
-- `http://127.0.0.1:8000/dashboard`
-
-채널 제어는 대시보드 또는 아래 HTTP API를 사용합니다.
-
-```bash
-curl -X POST "http://127.0.0.1:8000/channels?channel_input=채널ID"
-curl -X PATCH "http://127.0.0.1:8000/channels/채널ID/enabled" -H "Content-Type: application/json" -d '{"enabled": false}'
-curl -X DELETE "http://127.0.0.1:8000/channels?channel_id=채널ID"
-```
-
-raw 메시지를 emulator에서 계속 보고 싶다면 별도 터미널에서 아래 watcher를 실행합니다.
-
-```bash
-./.venv/bin/python -m collector.pubsub.watch_pubsub_raw_messages
-```
-
-또는 아래 alias 이름으로 실행해도 됩니다.
-
-```bash
-./.venv/bin/python -m collector.pubsub.watcher_pubsub_raw_messages
-```
-
-watcher는 루트 `.env`의 `APP_ENV`를 읽고 `.env.test` 또는 `.env.prod`를 자동 적용한 뒤, 그 설정의 `PUBSUB_RAW_TOPIC` 기준 `<topic>-debug` subscription을 생성해서 계속 출력합니다.
-
-watcher와 raw topic bootstrap은 `EVENT_BUS_BACKEND=pubsub` 일 때만 유효합니다.
-
 ### Kafka + collector만 실행
 
 로컬에서 Kafka 경로를 확인하려면 저장소의 `kafka/compose.yaml` 로 브로커와 UI를 먼저 올립니다.
@@ -405,29 +318,32 @@ cp .env.example .env
 cp .env.test.example .env.test
 ```
 
-2. 루트 `.env` 에서 Kafka를 선택합니다.
+2. 필요하면 `.env.test` 의 Kafka 연결 값을 수정합니다. host에서 collector를 실행할 때는 `KAFKA_BOOTSTRAP_SERVERS=localhost:9092` 를 사용합니다.
 
-```env
-EVENT_BUS_BACKEND=kafka
-```
-
-3. 필요하면 `.env.test` 의 Kafka 연결 값을 수정합니다. host에서 collector를 실행할 때는 `KAFKA_BOOTSTRAP_SERVERS=localhost:9092` 를 사용합니다.
-
-4. Kafka와 Kafka UI를 실행합니다.
+3. Kafka와 Kafka UI를 실행합니다.
 
 ```bash
 docker compose -f kafka/compose.yaml up -d
 ```
 
-5. 새 터미널에서 collector를 실행합니다.
+4. 새 터미널에서 collector를 실행합니다.
 
 ```bash
 ./run_server.sh
 ```
 
-Kafka UI:
+대시보드와 Kafka UI:
 
+- `http://127.0.0.1:8000/dashboard`
 - `http://127.0.0.1:18080`
+
+채널 제어는 대시보드 또는 아래 HTTP API를 사용합니다.
+
+```bash
+curl -X POST "http://127.0.0.1:8000/channels?channel_input=채널ID"
+curl -X PATCH "http://127.0.0.1:8000/channels/채널ID/enabled" -H "Content-Type: application/json" -d '{"enabled": false}'
+curl -X DELETE "http://127.0.0.1:8000/channels?channel_id=채널ID"
+```
 
 ### WebSocket -> Kafka benchmark
 
@@ -458,10 +374,6 @@ docker compose -f kafka/compose.yaml -f kafka/compose.benchmark.yaml up --build 
 
 `.env.example`, `.env.test.example`, `.env.prod.example` 을 각각 `.env`, `.env.test`, `.env.prod` 로 복사합니다.
 
-루트 `.env` 에서 `EVENT_BUS_BACKEND=pubsub` 또는 `EVENT_BUS_BACKEND=kafka` 를 선택합니다.
-
-Pub/Sub emulator 예시:
-
 ```powershell
 $env:APP_ENV="test"
 ```
@@ -470,9 +382,7 @@ $env:APP_ENV="test"
 .\run_collector.ps1
 ```
 
-`APP_ENV=test` 이고 `EVENT_BUS_BACKEND=pubsub` 이면 PowerShell 스크립트도 collector 시작 전에 raw topic 생성 스크립트를 자동 실행합니다.
-
-Kafka를 쓰면 `docker compose -f kafka/compose.yaml up -d` 로 브로커를 먼저 띄운 뒤, `.env.test` 또는 `.env.prod` 의 `KAFKA_BOOTSTRAP_SERVERS` 값을 host 기준 주소로 맞춥니다.
+실행 전에 `docker compose -f kafka/compose.yaml up -d` 로 브로커를 먼저 띄운 뒤, `.env.test` 또는 `.env.prod` 의 `KAFKA_BOOTSTRAP_SERVERS` 값을 host 기준 주소로 맞춥니다.
 
 기본 주소:
 
@@ -480,17 +390,10 @@ Kafka를 쓰면 `docker compose -f kafka/compose.yaml up -d` 로 브로커를 �
 
 ### 2. Spark 수동 실행
 
-저장소 루트에서 실행하면 `pipeline/conf/local.properties` 의 로컬 디렉터리에 적재합니다. GCS 설정은 필요하지 않습니다.
+저장소 루트에서 실행하면 `pipeline/conf/local.properties` 의 로컬 디렉터리에 적재합니다.
 
 ```powershell
 .\pipeline\submit.ps1 -Env local
-```
-
-기존 GCS용 dev/prod 프로필은 선택 사항이며 별도 경로와 인증 설정이 필요합니다:
-
-```powershell
-.\pipeline\submit.ps1 -Env dev
-.\pipeline\submit.ps1 -Env prod
 ```
 
 직접 `spark-submit` 을 쓰고 싶다면:
@@ -498,11 +401,6 @@ Kafka를 쓰면 `docker compose -f kafka/compose.yaml up -d` 로 브로커를 �
 ```powershell
 spark-submit --properties-file .\pipeline\conf\local.properties .\pipeline\bronze\kafka_raw_to_bronze.py --properties-file .\pipeline\conf\local.properties
 ```
-
-GCS용 프로필을 명시적으로 사용할 때만 ADC를 준비합니다. 기본 로컬 경로에는 해당하지 않습니다.
-
-- `gcloud auth application-default login`
-- `GOOGLE_APPLICATION_CREDENTIALS` 환경변수 설정
 
 ## 개발용 실행
 
@@ -514,7 +412,7 @@ GCS용 프로필을 명시적으로 사용할 때만 ADC를 준비합니다. 기
 
 ## 테스트
 
-현재 개발환경에서는 Windows 네이티브 실행, ADC 인증, GCS write, 실제 `spark-submit` end-to-end 는 강제 검증하지 않습니다.
+현재 개발환경에서는 Windows 네이티브 실행, 실제 `spark-submit` end-to-end 는 강제 검증하지 않습니다.
 
 대신 아래를 검증합니다.
 
@@ -554,5 +452,3 @@ Spark 네이티브 Silver가 Python 기준 구현과 같은 결과를 내는지�
 ## 참고
 
 - Spark configuration: [spark.apache.org](https://spark.apache.org/docs/latest/configuration.html)
-- GCS connector configuration: [GitHub](https://github.com/GoogleCloudDataproc/hadoop-connectors/blob/master/gcs/CONFIGURATION.md)
-- Cloud Storage connector docs: [cloud.google.com](https://docs.cloud.google.com/dataproc/docs/concepts/connectors/cloud-storage)
