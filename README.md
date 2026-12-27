@@ -35,6 +35,7 @@
 │   └── submit.ps1
 ├── dashboard/                      # 3. 조회: Gold 방송 분석 화면 (FastAPI :8001)
 ├── benchmarks/                     # WebSocket → Kafka 성능 측정 코드
+├── observability/                  # 로그·지표 코드, Alloy 설정, Grafana 대시보드
 ├── kafka/                          # 로컬 Kafka와 벤치마크용 Docker Compose
 ├── docs/                           # 아키텍처, 데이터 계약, 결정 기록
 ├── tests/
@@ -306,6 +307,8 @@ launchctl kickstart gui/$(id -u)/com.chzzk.delta-vacuum         # 예약과 같�
 - 기본 설정 파일은 `pipeline/conf/local.properties`이고 `--properties-file`로 바꿀 수 있습니다(`delta_maintenance.py --properties-file <파일> install-launchd`처럼 명령 앞에 둡니다). `install-launchd`에 지정하면 그 절대 경로가 plist에 고정됩니다. 상대 경로를 쓰므로 저장소 루트에서 실행합니다(launchd 에이전트도 루트에서 실행합니다). 실행 로그는 `data/logs/delta_maintenance.log`이고, 테이블마다 `<경로>: vacuumed` 줄이 남습니다.
 - 보존 기간 속성은 값이 다를 때만 바꿉니다. 속성 변경은 메타데이터 커밋이라 그 순간 실행 중인 스트림의 쓰기와 충돌할 수 있으므로, 처음 한 번은 스트림을 멈춘 상태에서 실행하는 편이 안전합니다.
 - 다른 테이블만 정리하려면 `run --table-path <경로>`를 반복해 지정합니다. 이때는 `--deleted-file-retention`, `--log-retention` 값이 적용됩니다.
+
+9. (선택) 지표와 로그를 모니터링 기기로 보냅니다. 설정과 지표 목록은 [모니터링 문서](docs/observability.md)에 있습니다.
 
 ### Kafka + collector만 실행
 

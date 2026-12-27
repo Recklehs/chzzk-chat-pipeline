@@ -12,6 +12,9 @@ from urllib.parse import urlparse
 import requests
 
 from collector.metrics import metrics
+from observability.logs import fields, get_logger
+
+log = get_logger("collector")
 
 
 def now_iso() -> str:
@@ -247,8 +250,8 @@ class LiveStatusClient:
                 return live_id
             problem = "no liveId in response"
         # Without an id the session cannot be matched to the last one, so a restart would split the broadcast.
-        print(f"[WARN] live-detail lookup failed for {channel_id} after {attempts} attempts ({problem}); "
-              f"session is not matched by broadcast")
+        log.warning("live-detail lookup failed; session is not matched by broadcast",
+                    extra=fields(channel_id=channel_id, attempts=attempts, problem=problem))
         return None
 
     async def fetch_channel_metadata(self, channel_id: str) -> ChannelMetadata:
@@ -815,8 +818,8 @@ class MonitorCoordinator:
                 await self.sync_all_channels(refresh_channel_metadata=False)
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
-                print(f"[ERROR] monitor poll loop failed: {exc}")
+            except Exception:
+                log.exception("monitor poll loop failed")
 
     def _poll_interval_for(self, channel: StoredChannel) -> float:
         if channel.last_live_status == "NOT_LIVE" and not self.is_monitoring(channel.channel_id):

@@ -160,7 +160,7 @@ def test_main_prints_ready_line(monkeypatch, capsys):
     monkeypatch.setattr(module, "create_streaming_query", lambda spark, settings: fake_query)
     monkeypatch.setattr(module, "build_stop_runtime", lambda query, spark: lambda: None)
     monkeypatch.setattr(module, "install_signal_handlers", lambda: {"value": False})
-    monkeypatch.setattr(module, "wait_for_query_termination", lambda query, shutdown_requested: True)
+    monkeypatch.setattr(module, "wait_for_query_termination", lambda query, shutdown_requested, monitor: True)
 
     module.main()
 

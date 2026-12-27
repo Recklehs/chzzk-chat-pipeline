@@ -5,6 +5,7 @@ from collector.config import load_settings_from_env
 from collector.control import *  # noqa: F401,F403
 from collector.publisher import *  # noqa: F401,F403
 from collector.runtime import *  # noqa: F401,F403
+from observability.logs import configure_logging
 
 
 def create_app(
@@ -45,6 +46,7 @@ def create_app(
 
 
 app = create_app()
+configure_logging("collector")  # after create_app, which loads LOG_DIR from the env profile
 
 
 if __name__ == "__main__":

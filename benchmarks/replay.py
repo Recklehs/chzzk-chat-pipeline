@@ -176,6 +176,7 @@ async def run_replay(
     loop_input: bool = False,
 ) -> dict:
     metrics.reset()
+    metrics.keep_samples = True
     split_dir = output_path.parent / f".{run_id}-split"
     if split_dir.exists():
         shutil.rmtree(split_dir)
