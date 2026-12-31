@@ -1,13 +1,14 @@
-"""Strict, token-free Bronze frame normalization; independent of Spark."""
+"""Python reference for parsing and classification rules; independent of Spark.
+
+The stream runs classify_and_write.py, not this module; tests/check_silver_native.py requires equal results.
+"""
 import json
 import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-PARSER_VERSION = 'silver-v3.2'
-SOURCE_KEY = ('topic', 'partition', 'offset', 'body_index')
-TABLES = ('chat_messages', 'donations', 'subscription_gifts',
-          'subscription_notifications', 'unclassified_events')
+from pipeline.silver.tables import PARSER_VERSION, SOURCE_KEY, TABLES
+
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 KST = ZoneInfo('Asia/Seoul')
 

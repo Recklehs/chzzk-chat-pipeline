@@ -16,7 +16,7 @@ from test_silver import MS, donation, frame, message
 def main():
     from delta import configure_spark_with_delta_pip
     from pyspark.sql import SparkSession
-    from pipeline.silver import native as silver_native, store as silver_store
+    from pipeline.silver import classify_and_write as silver_native, tables as silver_tables
     builder=(SparkSession.builder.master('local[2]').appName('check-silver')
              .config('spark.ui.enabled','false').config('spark.sql.shuffle.partitions','2')
              .config('spark.sql.session.timeZone','UTC')
@@ -29,7 +29,7 @@ def main():
     def df(records):return spark.createDataFrame(records,schema)
     try:
         with TemporaryDirectory() as root:
-            silver_store.validate_bronze_source(df([]), root+'/nonexistent-bronze')
+            silver_tables.validate_bronze_source(df([]), root+'/nonexistent-bronze')
             # A discarded business duplicate, an empty body and an out-of-scope frame
             # must not hide changed content at an existing Kafka coordinate.
             # Appending changed content at an old offset is what a recreated Kafka topic does; the batch's
@@ -52,17 +52,17 @@ def main():
                 original.write.format('delta').mode('overwrite').save(source_path)
             reingested=original.withColumn('ingested_at_ms',original.ingested_at_ms+1000)
             reingested.write.format('delta').mode('append').save(source_path)
-            silver_store.validate_bronze_source(reingested,source_path)
+            silver_tables.validate_bronze_source(reingested,source_path)
             # Offsets are per partition: the batch range spans both partitions' offsets, so a reused offset
             # in partition 1 is still compared while an unchanged replay across partitions passes.
             multi_path=root+'/multi-partition-bronze'
             df([frame(offset=0),frame(offset=1),frame(offset=5,partition=1),frame(offset=6,partition=1)]).write.format('delta').save(multi_path)
             replay=df([frame(offset=1),frame(offset=6,partition=1)])
             replay.write.format('delta').mode('append').save(multi_path)
-            silver_store.validate_bronze_source(replay,multi_path)
+            silver_tables.validate_bronze_source(replay,multi_path)
             reused=df([frame([message(msg='different')],offset=5,partition=1)])
             reused.write.format('delta').mode('append').save(multi_path)
-            try:silver_store.validate_bronze_source(reused,multi_path)
+            try:silver_tables.validate_bronze_source(reused,multi_path)
             except ValueError as exc:assert "('synthetic', 1, 5)" in str(exc), exc
             else:raise AssertionError('reused offset in partition 1 was accepted')
             print('Bronze source integrity guard passed before any Silver writes.',flush=True)

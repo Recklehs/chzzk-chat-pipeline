@@ -26,8 +26,10 @@
 │   │   └── transform.py
 │   ├── silver/
 │   │   ├── bronze_to_silver.py     #    실행 진입점 (Spark)
-│   │   ├── native.py               #    스트림이 쓰는 Spark 식 구현
-│   │   └── parser.py, store.py     #    규칙의 기준 답안 (Python)
+│   │   ├── classify_and_write.py   #    분류, 중복·충돌 판정, 저장 (스트림이 쓰는 Spark 구현)
+│   │   ├── tables.py               #    테이블 구조, 키, 공용 Delta 도구
+│   │   ├── reference_parser.py     #    분류 규칙의 기준 답안 (Python, 테스트 비교용)
+│   │   └── reference_reconciler.py #    중복·충돌 규칙의 기준 답안 (Python, 테스트 비교용)
 │   ├── gold/
 │   │   └── silver_to_gold.py       #    실행 진입점 (DuckDB, JVM 불필요)
 │   ├── delta_maintenance.py        #    보존 기간·VACUUM, launchd 등록
@@ -252,7 +254,7 @@ source .venv/bin/activate
 
 현재 Silver는 macOS/Linux의 로컬 파일시스템과 단일 writer를 지원합니다. 출력 경로의 파일 잠금으로 중복 실행을 막고, 파서 버전·입력·체크포인트를 `_silver_contract.json`에 고정합니다. 파서 계약을 바꿔 재구축할 때는 새 Silver 출력과 새 체크포인트를 함께 지정하세요. Bronze와 기존 출력은 보존합니다.
 
-파싱·중복 판정·충돌 격리는 `pipeline/silver/native.py`가 Spark 식으로 처리합니다. JSON은 VARIANT로 읽어 타입을 구분하고, 키 비교는 join과 groupBy로 executor가 나눠 처리하므로 driver에 행을 모으지 않습니다. 밀린 Bronze를 한 배치로 받아도 driver 메모리를 늘릴 필요가 없습니다. Python 구현(`parser.py`, `store.py`)은 규칙의 기준 답안으로 남아 있고, 아래 `check_silver_native.py`가 두 구현의 결과가 같은지 확인합니다. 바꾼 이유와 검증 결과는 [Silver Spark 네이티브 전환](docs/decisions/2026-10-20-silver-native.md)에 있습니다. 대시보드는 현재 Collector 현황만 보여줍니다.
+파싱·중복 판정·충돌 격리는 `pipeline/silver/classify_and_write.py`가 Spark 식으로 처리합니다. JSON은 VARIANT로 읽어 타입을 구분하고, 키 비교는 join과 groupBy로 executor가 나눠 처리하므로 driver에 행을 모으지 않습니다. 밀린 Bronze를 한 배치로 받아도 driver 메모리를 늘릴 필요가 없습니다. Python 구현(`reference_parser.py`, `reference_reconciler.py`)은 규칙의 기준 답안으로 남아 있고, 아래 `check_silver_native.py`가 두 구현의 결과가 같은지 확인합니다. 바꾼 이유와 검증 결과는 [Silver Spark 네이티브 전환](docs/decisions/2026-10-20-silver-native.md)에 있습니다. 대시보드는 현재 Collector 현황만 보여줍니다.
 
 6. Silver 테이블이 생성된 뒤 다른 터미널에서 Gold를 시작합니다. Gold는 Silver와 Collector의 방송 회차 기록(`data/control.db`)을 읽고, 트리거마다 새 이벤트가 들어온 분과 진행 중인 회차만 다시 계산해 두 테이블의 해당 행을 교체합니다. DuckDB로 계산하고 delta-rs로 쓰므로 `spark-submit`과 JDK가 필요 없습니다.
 

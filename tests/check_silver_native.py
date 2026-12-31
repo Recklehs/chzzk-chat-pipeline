@@ -143,9 +143,9 @@ def collectable(df):
 
 
 def check_parse(spark):
-    from pipeline.silver.native import parse, parse_quarantine, table_rows
-    from pipeline.silver.parser import TABLES, parse_frame
-    from pipeline.silver.store import schemas
+    from pipeline.silver.classify_and_write import parse, parse_quarantine, table_rows
+    from pipeline.silver.reference_parser import parse_frame
+    from pipeline.silver.tables import TABLES, schemas
     frames = corpus()
     expected = {}
     for f in frames:
@@ -196,7 +196,7 @@ def report(name, expected, actual, **context):
 
 
 def tables(spark, path, exclude=EXCLUDED):
-    from pipeline.silver.parser import TABLES
+    from pipeline.silver.tables import TABLES
     result = {}
     for table in (*TABLES, 'quarantine'):
         df = spark.read.format('delta').load(f'{path}/{table}')
@@ -260,7 +260,7 @@ def scenarios():
 
 
 def check_write(spark):
-    from pipeline.silver import native as silver_native, store as silver_store
+    from pipeline.silver import classify_and_write as silver_native, reference_reconciler as silver_store
     held = len(silver_native.local_checkpoints(spark))
     for name, batches in scenarios():
         with TemporaryDirectory() as root:
@@ -303,8 +303,8 @@ def check_real(spark, frames_root):
 
     Compared inside Spark (both directions of exceptAll) because the tables are too large to collect.
     """
-    from pipeline.silver import native as silver_native
-    from pipeline.silver.parser import TABLES
+    from pipeline.silver import classify_and_write as silver_native
+    from pipeline.silver.tables import TABLES
     bronze_version, silver_as_of = pinned_snapshot(frames_root)
     bronze = spark.read.format('delta').option('versionAsOf', bronze_version).load(f'{frames_root}/bronze')
     print(f'real: Bronze version {bronze_version}, Silver as of {silver_as_of}', flush=True)
@@ -331,7 +331,7 @@ def check_real(spark, frames_root):
         print('real: every table identical', flush=True)
         # Steady state: a small replayed batch on top of the full tables, as a 10-second trigger would see it.
         from pyspark.sql import functions as F
-        from pipeline.silver import store as silver_store
+        from pipeline.silver import reference_reconciler as silver_store
         replay = bronze.orderBy(F.col('offset').desc()).limit(200).localCheckpoint()
         for name, implementation in (('native', silver_native), ('reference', silver_store)):
             started = time.time()

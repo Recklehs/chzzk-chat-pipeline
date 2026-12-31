@@ -139,9 +139,10 @@ Silver의 실행 진입점은 [pipeline/silver/bronze_to_silver.py](../pipeline/
 | 모듈 | 책임 |
 |---|---|
 | [pipeline/silver/bronze_to_silver.py](../pipeline/silver/bronze_to_silver.py) | 경로 검증, 로컬 writer 잠금, 파서 계약 고정, 연속/available-now 실행 |
-| [pipeline/silver/parser.py](../pipeline/silver/parser.py) | 원본 배열 인덱스 유지, 엄격한 필드 검증, 유형 분류, 익명·프로필 처리, UTC/KST 시간 변환 |
-| [pipeline/silver/store.py](../pipeline/silver/store.py) | 명시적 스키마, 원본·업무 키 비교, 충돌 격리와 기존 정상 행 제외, 멱등 MERGE |
-| [pipeline/silver/native.py](../pipeline/silver/native.py) | 위 두 모듈의 규칙을 Spark 식으로 실행. 스트림이 쓰는 구현이며, 두 Python 모듈은 동일성 검사의 기준 답안 |
+| [pipeline/silver/reference_parser.py](../pipeline/silver/reference_parser.py) | 원본 배열 인덱스 유지, 엄격한 필드 검증, 유형 분류, 익명·프로필 처리, UTC/KST 시간 변환 |
+| [pipeline/silver/reference_reconciler.py](../pipeline/silver/reference_reconciler.py) | 원본·업무 키 비교, 충돌 격리와 기존 정상 행 제외, 멱등 MERGE |
+| [pipeline/silver/tables.py](../pipeline/silver/tables.py) | 테이블 목록과 명시적 스키마, 키 정의, 테이블 생성, Bronze 원본 검증 등 공용 Delta 도구 |
+| [pipeline/silver/classify_and_write.py](../pipeline/silver/classify_and_write.py) | 두 `reference_` 모듈의 규칙을 Spark 식으로 실행. 스트림이 쓰는 구현이며, 두 Python 모듈은 동일성 검사의 기준 답안 |
 
 출력은 `chat_messages`, `donations`, `subscription_gifts`, `subscription_notifications`, `unclassified_events`, `quarantine`이다. 분석용 네 테이블과 미분류 테이블은 공통 컬럼을 각 행에 가진다. 통합 부모 테이블이나 집계는 만들지 않는다. [데이터 계약](silver-data-contract.md)에 행의 의미·필수값·키·품질 처리 규칙을 명시한다.
 
