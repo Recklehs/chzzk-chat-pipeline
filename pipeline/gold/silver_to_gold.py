@@ -347,6 +347,7 @@ def refresh(con, silver_path, gold_path, control_db, now=None):
                   f'epoch_us(first_event_at), epoch_us(last_event_at) FROM delta_scan({quote(sessions_path)})').fetchall()}
     rebuilt = changed_sessions(sessions, stored)
     # ponytail: one range per channel, so a late event rewrites every minute since it; split ranges if late events get common
+    # (#30: measured on real Silver, reading only the needed minutes was no faster, so not applied)
     ranges = widen_ranges(ranges, sessions, rebuilt, stored)
     # Live sessions get a new duration and trailing gap every trigger even when none of their minutes changed.
     refreshed = rebuilt | overlapping(sessions, ranges) | {s['session_id'] for s in sessions if s['ended_at'] is None}
