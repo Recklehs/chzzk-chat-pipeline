@@ -13,8 +13,8 @@ if str(ROOT) not in sys.path:
 
 from pipeline.config import parse_properties_file
 from pipeline.bronze.kafka_raw_to_bronze import RuntimeSettings, create_spark_session, load_runtime_settings
-from pipeline.silver.parser import PARSER_VERSION
-from pipeline.silver.native import write_batch
+from pipeline.silver.classify_and_write import write_batch
+from pipeline.silver.tables import PARSER_VERSION
 
 
 @dataclass(frozen=True)
